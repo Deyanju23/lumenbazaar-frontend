@@ -83,12 +83,21 @@ export function isSensitivePaymentKey(key: string) {
   const normalized = key.toLowerCase();
 
   return [
+    "apikey",
+    "api_key",
     "authorization",
+    "bearer",
+    "cookie",
+    "credential",
+    "mnemonic",
+    "password",
     "paymentpayload",
     "privatekey",
     "secret",
+    "seed",
     "signature",
     "signedxdr",
+    "token",
     "walletaddress",
     "xdr"
   ].some((sensitiveKey) => normalized.includes(sensitiveKey));

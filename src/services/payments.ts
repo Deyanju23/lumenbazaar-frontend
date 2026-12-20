@@ -18,6 +18,7 @@ import type {
 } from "@/services/api/schemas";
 import type { RuntimeEnvironment } from "@/config/runtime";
 import { currentRuntimeMode, requireDemoMode } from "@/services/runtime-mode";
+import { getRollbackDemoResource } from "@/services/resource-rollback";
 
 export type PaymentActivityStatus = DemoPaymentAttempt["status"] | DemoSettlement["status"];
 
@@ -344,9 +345,7 @@ export function confirmedReceiptLedger(
 
   const ledger = receipt.ledger;
 
-  return typeof ledger === "number" && Number.isInteger(ledger) && ledger > 0
-    ? ledger
-    : undefined;
+  return typeof ledger === "number" && Number.isInteger(ledger) && ledger > 0 ? ledger : undefined;
 }
 
 export function formatPaymentAmount(amount: string, assetCode: string) {
@@ -402,7 +401,7 @@ function demoPaymentResources() {
     ...new Map(
       demoPaymentAttempts.map((attempt) => [
         attempt.resourceId,
-        findDemoResource(attempt.resourceId)
+        getRollbackDemoResource(attempt.resourceId) ?? findDemoResource(attempt.resourceId)
       ])
     ).values()
   ].filter((resource): resource is Resource => resource !== undefined);

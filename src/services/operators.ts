@@ -1,5 +1,6 @@
 import { apiClient, type LumenBazaarApiClient } from "@/services/api/client";
 import type {
+  CapabilityDocument,
   ConformanceRun,
   Health,
   NetworksResponse,
@@ -16,79 +17,6 @@ import {
 } from "@/fixtures/lumenbazaar";
 import { currentRuntimeMode } from "@/services/runtime-mode";
 
-
-export async function loadOperatorSnapshot(
-  client: OperatorClient = apiClient,
-  mode: RuntimeEnvironment = currentRuntimeMode()
-): Promise<OperatorSnapshot> {
-  if (isDemoMode(mode)) {
-    const checkedAt = new Date().toISOString();
-    return {
-      checkedAt,
-      conformance: demoConformanceRun,
-      healthRows: demoOperatorHealthRows(),
-      metrics: demoOperatorMetrics,
-      networks: demoNetworks(),
-      source: "demo",
-      supported: demoSupportedPaymentSchemes,
-      version: {
-        commit: "demo-build",
-        environment: "demo",
-        service: "lumenbazaar-backend",
-        version: "0.1.0"
-      },
-      warnings: []
-    };
-  }
-
-  const checkedAt = new Date().toISOString();
-  const [health, readiness, networksResponse, supported, conformance, version] =
-    await Promise.allSettled([
-      client.getHealth(),
-      client.getReadiness(),
-      client.getNetworks(),
-      client.getSupported(),
-      client.getLatestConformanceRun(),
-      client.getVersion()
-    ]);
-  const networks = networksResponse.status === "fulfilled" ? networksResponse.value.networks : [];
-  const results = {
-    health,
-    readiness,
-    networks: networksResponse,
-    supported,
-    conformance,
-    version
-  };
-  const unavailable = Object.entries(results)
-    .filter(([, result]) => result.status === "rejected")
-    .map(([name]) => name);
-  const successful = Object.keys(results).length - unavailable.length;
-
-  return {
-    checkedAt,
-    conformance: conformance.status === "fulfilled" ? conformance.value : null,
-    healthRows: liveHealthRows(
-      health.status === "fulfilled" ? health.value : undefined,
-      readiness.status === "fulfilled" ? readiness.value : undefined,
-      { networks },
-      checkedAt
-    ),
-    metrics: {
-      queueDepth: { "settlement-confirmation": null },
-      settlementLatencyP95Ms: null,
-      settlementSuccessRate: null
-    },
-    networks,
-    source: successful === 0 ? "unavailable" : unavailable.length === 0 ? "api" : "partial",
-    supported:
-      supported.status === "fulfilled"
-        ? supported.value
-        : { extensions: [], kinds: [], signers: {} },
-    version: version.status === "fulfilled" ? version.value : null,
-    warnings: [...unavailable, "metrics"]
-  };
-}
 export type OperatorHealthStatus = "operational" | "degraded" | "down" | "unknown";
 
 export type NetworkProbeStatus = "operational" | "degraded" | "unavailable" | "unknown";
@@ -130,6 +58,7 @@ export type OperatorHealthRow = {
 };
 
 export type OperatorSnapshot = {
+  capabilities?: CapabilityDocument | null;
   checkedAt: string;
   conformance: ConformanceRun | null;
   healthRows: OperatorHealthRow[];
@@ -147,21 +76,20 @@ export type OperatorSnapshot = {
 
 type OperatorClient = Pick<
   LumenBazaarApiClient,
-  |"getCapabilities"
   | "getHealth"
   | "getLatestConformanceRun"
   | "getNetworks"
   | "getReadiness"
   | "getSupported"
   | "getVersion"
->;
+> & { getCapabilities?: LumenBazaarApiClient["getCapabilities"] };
 
 type NetworkProbeClient = Pick<LumenBazaarApiClient, "getHealth" | "getReadiness">;
 
 export async function loadOperatorSnapshot(
   client: OperatorClient = apiClient,
   mode: RuntimeEnvironment = currentRuntimeMode()
-): Promise<OperatorSnapshot & { capabilities?: import("@/services/api/schemas").CapabilityDocument | null }> {
+): Promise<OperatorSnapshot> {
   if (isDemoMode(mode)) {
     const checkedAt = new Date().toISOString();
     return {
@@ -199,7 +127,7 @@ export async function loadOperatorSnapshot(
       client.getSupported(),
       client.getLatestConformanceRun(),
       client.getVersion(),
-      client.getCapabilities()
+      client.getCapabilities?.() ?? Promise.resolve(null)
     ]);
   const networks = networksResponse.status === "fulfilled" ? networksResponse.value.networks : [];
   const results = {
@@ -217,7 +145,10 @@ export async function loadOperatorSnapshot(
 
   return {
     checkedAt,
-    capabilities: capabilities.status === "fulfilled" ? capabilities.value : null,
+    capabilities:
+      capabilities.status === "fulfilled" && capabilities.value !== null
+        ? capabilities.value
+        : null,
     conformance: conformance.status === "fulfilled" ? conformance.value : null,
     healthRows: liveHealthRows(
       health.status === "fulfilled" ? health.value : undefined,
@@ -239,6 +170,7 @@ export async function loadOperatorSnapshot(
     version: version.status === "fulfilled" ? version.value : null,
     warnings: [...unavailable, "metrics"]
   };
+}
 
 /**
  * Read-only connectivity probe for the global status banner.
@@ -600,4 +532,357 @@ function demoNetworks(): NetworksResponse["networks"] {
         ? "https://soroban-testnet.stellar.org"
         : "https://mainnet.sorobanrpc.com"
   }));
+}
+
+export type FacilitatorCapabilityRecord = {
+  assets: string[] | null;
+  available: boolean;
+  baseUrl?: string;
+  extensions: string[] | null;
+  finality: string[] | null;
+  id: string;
+  limits: Record<string, number | string | boolean> | null;
+  name: string;
+  networks: string[] | null;
+  observedAt: string | null;
+  settlement: string[] | null;
+  source: string;
+  stale: boolean;
+};
+
+export type FacilitatorCapabilityInput = {
+  available?: boolean;
+  baseUrl?: string;
+  finality?: string[] | null;
+  id: string;
+  limits?: Record<string, number | string | boolean> | null;
+  name: string;
+  networks?: NetworksResponse["networks"] | null;
+  observedAt?: string | null;
+  source?: string;
+  supported?: SupportedPaymentSchemes | null;
+};
+
+export type CapabilityMatrixCell = {
+  observedAt: string | null;
+  source: string;
+  stale: boolean;
+  status: "supported" | "unsupported" | "unavailable";
+  value: string | null;
+};
+
+export type CapabilityMatrixRow = {
+  category: "asset" | "finality" | "limit" | "network" | "settlement";
+  cells: Record<string, CapabilityMatrixCell>;
+  id: string;
+  label: string;
+};
+
+export const DEFAULT_CAPABILITY_STALE_AFTER_MS = 5 * 60 * 1000;
+
+export function isCapabilityStale(
+  observedAt: string | null | undefined,
+  now: number = Date.now(),
+  staleAfterMs: number = DEFAULT_CAPABILITY_STALE_AFTER_MS
+) {
+  if (!observedAt) return true;
+  const observed = Date.parse(observedAt);
+  if (!Number.isFinite(observed)) return true;
+  return now - observed > staleAfterMs;
+}
+
+/** Normalizes facilitator responses while preserving source and observation time. */
+export function normalizeFacilitatorCapabilities(
+  input: FacilitatorCapabilityInput,
+  options: { now?: number; staleAfterMs?: number } = {}
+): FacilitatorCapabilityRecord {
+  const available = input.available !== false;
+  const observedAt = input.observedAt ?? null;
+  const supported = available ? (input.supported ?? null) : null;
+  const networksList = available ? (input.networks ?? null) : null;
+
+  let networks: string[] | null = null;
+  const networkValues = new Set<string>();
+
+  if (networksList !== null) {
+    for (const network of networksList) networkValues.add(network.id);
+    networks = [...networkValues];
+  } else if (supported !== null) {
+    for (const kind of supported.kinds) networkValues.add(kind.network);
+    networks = [...networkValues];
+  }
+
+  let assets: string[] | null = null;
+  const assetValues = new Set<string>();
+
+  if (supported !== null) {
+    for (const kind of supported.kinds) {
+      const kindAssets = kind.extra?.assets ?? [];
+      for (const asset of kindAssets) {
+        assetValues.add(`${kind.network}:${asset.code}:${asset.issuer}`);
+      }
+    }
+    assets = [...assetValues];
+  } else if (networksList !== null) {
+    for (const network of networksList) {
+      for (const asset of network.assets) {
+        assetValues.add(`${network.id}:${asset.code}:${asset.issuer}`);
+      }
+    }
+    assets = [...assetValues];
+  }
+
+  let settlement: string[] | null = null;
+  if (supported !== null) {
+    settlement = supported.kinds.map((kind) => `${kind.network}:${kind.scheme}`);
+  }
+
+  const extensions = supported !== null ? [...supported.extensions] : null;
+  const finality = available && input.finality !== undefined ? input.finality : null;
+  const limits = available && input.limits !== undefined ? input.limits : null;
+
+  return {
+    assets,
+    available,
+    baseUrl: input.baseUrl,
+    extensions,
+    finality,
+    id: input.id,
+    limits,
+    name: input.name,
+    networks,
+    observedAt,
+    settlement,
+    source: input.source ?? "configured facilitator",
+    stale: isCapabilityStale(observedAt, options.now, options.staleAfterMs)
+  };
+}
+
+const CATEGORY_ORDER: CapabilityMatrixRow["category"][] = [
+  "network",
+  "asset",
+  "settlement",
+  "finality",
+  "limit"
+];
+
+function valuesForCategory(
+  facilitator: FacilitatorCapabilityRecord,
+  category: CapabilityMatrixRow["category"]
+): string[] {
+  switch (category) {
+    case "network":
+      return facilitator.networks ?? [];
+    case "asset":
+      return facilitator.assets ?? [];
+    case "settlement":
+      return facilitator.settlement ?? [];
+    case "finality":
+      return facilitator.finality ?? [];
+    case "limit":
+      return facilitator.limits === null ? [] : Object.keys(facilitator.limits).sort();
+  }
+}
+
+function cellForValue(
+  facilitator: FacilitatorCapabilityRecord,
+  category: CapabilityMatrixRow["category"],
+  value: string
+): CapabilityMatrixCell {
+  const base = {
+    observedAt: facilitator.observedAt,
+    source: facilitator.source,
+    stale: facilitator.stale
+  };
+
+  if (!facilitator.available) {
+    return { ...base, status: "unavailable", value: null };
+  }
+
+  if (category === "limit") {
+    if (facilitator.limits === null || !(value in facilitator.limits)) {
+      return { ...base, status: "unavailable", value: null };
+    }
+    const limit = facilitator.limits[value];
+    return {
+      ...base,
+      status: limit === false ? "unsupported" : "supported",
+      value: String(limit)
+    };
+  }
+
+  const knownValues = (() => {
+    switch (category) {
+      case "network":
+        return facilitator.networks;
+      case "asset":
+        return facilitator.assets;
+      case "settlement":
+        return facilitator.settlement;
+      case "finality":
+        return facilitator.finality;
+      default:
+        return null;
+    }
+  })();
+
+  if (knownValues === null) {
+    return { ...base, status: "unavailable", value: null };
+  }
+
+  return knownValues.includes(value)
+    ? { ...base, status: "supported", value: "Supported" }
+    : { ...base, status: "unsupported", value: "Unsupported" };
+}
+
+/** Compares normalized facilitator claims. Missing data stays unavailable. */
+export function buildFacilitatorCapabilityMatrix(
+  facilitators: FacilitatorCapabilityRecord[]
+): CapabilityMatrixRow[] {
+  const rows: CapabilityMatrixRow[] = [];
+
+  for (const category of CATEGORY_ORDER) {
+    const values = new Set<string>();
+    for (const facilitator of facilitators) {
+      for (const value of valuesForCategory(facilitator, category)) values.add(value);
+    }
+
+    for (const value of [...values].sort()) {
+      const cells: Record<string, CapabilityMatrixCell> = {};
+      for (const facilitator of facilitators) {
+        cells[facilitator.id] = cellForValue(facilitator, category, value);
+      }
+      rows.push({
+        category,
+        cells,
+        id: `${category}:${value}`,
+        label: value
+      });
+    }
+  }
+
+  return rows;
+}
+
+export function parseFacilitatorSelection(search: string, availableIds: string[]): string[] {
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const raw = params.get("facilitators");
+  if (raw === null || raw.trim() === "") return [...availableIds];
+
+  const requested = raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0 && availableIds.includes(entry));
+
+  return requested.length === 0 ? [...availableIds] : [...new Set(requested)];
+}
+
+export function buildFacilitatorSearch(
+  currentSearch: string,
+  selectedIds: string[],
+  availableIds: string[]
+): string {
+  const params = new URLSearchParams(
+    currentSearch.startsWith("?") ? currentSearch.slice(1) : currentSearch
+  );
+  const valid = [...new Set(selectedIds.filter((id) => availableIds.includes(id)))];
+
+  if (valid.length === 0 || valid.length === availableIds.length) {
+    params.delete("facilitators");
+  } else {
+    params.set("facilitators", valid.join(","));
+  }
+
+  const query = params.toString();
+  return query === "" ? "" : `?${query}`;
+}
+
+export function demoFacilitatorCapabilities(
+  now: number = Date.now()
+): FacilitatorCapabilityRecord[] {
+  const fresh = new Date(now - 30_000).toISOString();
+  const older = new Date(now - 10 * 60 * 1000).toISOString();
+
+  return [
+    normalizeFacilitatorCapabilities(
+      {
+        finality: ["ledger_finality"],
+        id: "demo-primary",
+        limits: { maxAmount: "10.0000000", maxCalls: 20, timeoutSeconds: 30 },
+        name: "Primary demo facilitator",
+        networks: demoNetworks(),
+        observedAt: fresh,
+        source: "synthetic demo facilitator response",
+        supported: demoSupportedPaymentSchemes
+      },
+      { now, staleAfterMs: DEFAULT_CAPABILITY_STALE_AFTER_MS }
+    ),
+    normalizeFacilitatorCapabilities(
+      {
+        finality: ["instant_finality"],
+        id: "demo-secondary",
+        limits: { maxAmount: "5.0000000", maxCalls: 5 },
+        name: "Secondary demo facilitator",
+        observedAt: older,
+        source: "synthetic demo facilitator fixture",
+        supported: {
+          extensions: ["bazaar", "mcp"],
+          kinds: [
+            {
+              extra: {
+                assets: [
+                  {
+                    code: "USDC",
+                    decimals: 7,
+                    issuer: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
+                  },
+                  {
+                    code: "XLM",
+                    decimals: 7,
+                    issuer: ""
+                  }
+                ]
+              },
+              network: "stellar:testnet",
+              scheme: "exact",
+              x402Version: 2
+            },
+            {
+              extra: { assets: [] },
+              network: "stellar:pubnet",
+              scheme: "upto",
+              x402Version: 2
+            }
+          ],
+          signers: {}
+        }
+      },
+      { now, staleAfterMs: DEFAULT_CAPABILITY_STALE_AFTER_MS }
+    )
+  ];
+}
+
+export function facilitatorsFromOperatorSnapshot(
+  snapshot: OperatorSnapshot,
+  apiBaseUrl = "configured-backend"
+): FacilitatorCapabilityRecord[] {
+  if (snapshot.source === "demo") return demoFacilitatorCapabilities();
+
+  return [
+    normalizeFacilitatorCapabilities({
+      available: snapshot.source !== "unavailable",
+      baseUrl: apiBaseUrl,
+      id: "configured",
+      name: "Configured facilitator",
+      networks: snapshot.networks,
+      observedAt: snapshot.checkedAt,
+      source: snapshot.source === "api" ? "live API response" : `${snapshot.source} API response`,
+      supported:
+        snapshot.source === "unavailable"
+          ? null
+          : snapshot.supported.kinds.length > 0 || snapshot.source === "api"
+            ? snapshot.supported
+            : null
+    })
+  ];
 }

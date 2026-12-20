@@ -1,8 +1,7 @@
 "use client";
 
 import { QueryClientProvider } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { useWallet } from "@/components/layout/network-status-provider";
+import { useState } from "react";
 
 import { TelemetryProvider } from "@/app/telemetry-context";
 import { ThemeProvider } from "@/components/layout/theme-provider";
@@ -75,31 +74,16 @@ function generateSessionId(): string {
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(() => createQueryClient());
   const [telemetryService] = useState(() => initializeTelemetry());
-  const [previousNetwork, setPreviousNetwork] = useState<string | null>(null);
-  const wallet = useWallet();
-
-  useEffect(() => {
-    if (previousNetwork && wallet.actualNetwork !== previousNetwork) {
-      queryClient.cancelQueries();
-      queryClient.invalidateQueries({
-        predicate: (query) => {
-          const key = query.queryKey as string[];
-          return key.includes(previousNetwork);
-        }
-      });
-    }
-    setPreviousNetwork(wallet.actualNetwork);
-  }, [wallet.actualNetwork, previousNetwork, queryClient]);
 
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <MotionProvider>
-        <NetworkStatusProvider>
-          <TelemetryProvider service={telemetryService}>
-            <SellerSessionProvider>{children}</SellerSessionProvider>
-          </TelemetryProvider>
-        </NetworkStatusProvider>
+          <NetworkStatusProvider>
+            <TelemetryProvider service={telemetryService}>
+              <SellerSessionProvider>{children}</SellerSessionProvider>
+            </TelemetryProvider>
+          </NetworkStatusProvider>
         </MotionProvider>
       </ThemeProvider>
     </QueryClientProvider>

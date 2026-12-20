@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, Copy, Eye, Pencil, RotateCcw } from "lucide-react";
+import { Ban, Copy, Eye, History, Pencil, RotateCcw } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { DataFreshnessBadge } from "@/components/ui/data-freshness-badge";
-import { EmptyState, ErrorState, LoadingState } from "@/components/ui/surfaces";
+import { EmptyState, ErrorState } from "@/components/ui/surfaces";
 import { isDemoMode, loadRuntimeConfig } from "@/config/runtime";
 import type { Resource, ResourceStatus } from "@/services/api/schemas";
 import { queryKeys } from "@/services/api/query";
@@ -20,6 +20,14 @@ import {
   resourceLifecycleCoordinator,
   type ResourceLifecycleAction
 } from "@/services/resource-lifecycle";
+import {
+  diffResourceVersions,
+  isOwnedResource,
+  listResourceVersions,
+  ResourceRollbackError,
+  rollbackResource,
+  type ResourceVersion
+} from "@/services/resource-rollback";
 import { emptyStateForCollection, normalizeUiError } from "@/services/ui-state";
 
 import { useSellerSession } from "./seller-session-provider";
@@ -40,6 +48,7 @@ export function SellerResourceList({ sellerId = "seller_atlas_weather" }: { sell
   const mode = loadRuntimeConfig().environment;
   const demo = isDemoMode(mode);
   const { canMutate } = useSellerSession();
+  const queryClient = useQueryClient();
   const [status, setStatus] = useState<ResourceStatus | "all">("all");
   const [dialog, setDialog] = useState<LifecycleDialog | null>(null);
   const [reason, setReason] = useState("");
@@ -48,6 +57,16 @@ export function SellerResourceList({ sellerId = "seller_atlas_weather" }: { sell
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [ineligibleIds, setIneligibleIds] = useState<Set<string>>(new Set());
+  const [rollbackDialog, setRollbackDialog] = useState<{
+    resource: Resource;
+    versions: ResourceVersion[];
+  } | null>(null);
+  const [rollbackTarget, setRollbackTarget] = useState("");
+  const [rollbackConfirmed, setRollbackConfirmed] = useState(false);
+  const [rollbackPending, setRollbackPending] = useState(false);
+  const [rollbackError, setRollbackError] = useState<{ code: string; message: string } | null>(
+    null
+  );
   const emptyState = emptyStateForCollection("resources");
   const filters = { mode, sellerId, status };
   const {
@@ -66,7 +85,13 @@ export function SellerResourceList({ sellerId = "seller_atlas_weather" }: { sell
   });
   const resources = data?.resources ?? [];
 
-  if (isLoading) return <LoadingState label="Loading seller resources" />;
+  if (isLoading) {
+    return (
+      <div className="p-6 text-sm text-slate-600" role="status">
+        Loading seller resources
+      </div>
+    );
+  }
 
   function openDialog(action: ResourceLifecycleAction, resource: Resource) {
     setDialog({ action, resource });
@@ -80,6 +105,71 @@ export function SellerResourceList({ sellerId = "seller_atlas_weather" }: { sell
     if (pendingId !== null) return;
     setDialog(null);
     setError(null);
+  }
+
+  function openRollbackDialog(resource: Resource) {
+    setNotice(null);
+    setRollbackError(null);
+    setRollbackConfirmed(false);
+    try {
+      const versions = listResourceVersions(resource, sellerId, mode);
+      const firstEligible = versions.find((version) => version.eligible);
+      if (firstEligible === undefined) {
+        setRollbackError({
+          code: "TARGET_NOT_ELIGIBLE",
+          message: "This resource has no eligible historical versions."
+        });
+      }
+      setRollbackDialog({ resource, versions });
+      setRollbackTarget(firstEligible?.version ?? "");
+    } catch (caught) {
+      const rollbackFailure =
+        caught instanceof ResourceRollbackError
+          ? caught
+          : new ResourceRollbackError({
+              code: "BACKEND_UNAVAILABLE",
+              message: caught instanceof Error ? caught.message : "Versions could not be loaded."
+            });
+      setRollbackError({ code: rollbackFailure.code, message: rollbackFailure.message });
+    }
+  }
+
+  function closeRollbackDialog() {
+    if (rollbackPending) return;
+    setRollbackDialog(null);
+    setRollbackError(null);
+    setRollbackConfirmed(false);
+  }
+
+  async function submitRollback() {
+    if (rollbackDialog === null) return;
+    setRollbackPending(true);
+    setRollbackError(null);
+    try {
+      const outcome = await rollbackResource({
+        confirmation: rollbackConfirmed,
+        mode,
+        resource: rollbackDialog.resource,
+        sellerId,
+        targetVersion: rollbackTarget
+      });
+      setRollbackDialog(null);
+      setRollbackConfirmed(false);
+      setNotice(`${outcome.resource.name} was rolled back to version ${outcome.targetVersion}.`);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.resources(filters) });
+      await refetch();
+    } catch (caught) {
+      const rollbackFailure =
+        caught instanceof ResourceRollbackError
+          ? caught
+          : new ResourceRollbackError({
+              code: "BACKEND_UNAVAILABLE",
+              message: caught instanceof Error ? caught.message : "The rollback was not confirmed."
+            });
+      setRollbackError({ code: rollbackFailure.code, message: rollbackFailure.message });
+    } finally {
+      setRollbackPending(false);
+    }
   }
 
   async function submitMutation() {
@@ -228,9 +318,11 @@ export function SellerResourceList({ sellerId = "seller_atlas_weather" }: { sell
                         key={resource.id}
                         onDisable={() => openDialog("disable", resource)}
                         onRestore={() => openDialog("restore", resource)}
+                        onRollback={() => openRollbackDialog(resource)}
                         pending={pendingId === resource.id}
                         resource={resource}
                         restoreBlocked={ineligibleIds.has(resource.id)}
+                        rollbackAllowed={demo && canMutate && isOwnedResource(resource, sellerId)}
                       />
                     ))}
                   </tbody>
@@ -335,6 +427,148 @@ export function SellerResourceList({ sellerId = "seller_atlas_weather" }: { sell
           </Card>
         </div>
       ) : null}
+
+      {rollbackDialog !== null ? (
+        <div
+          aria-label="Confirm resource rollback"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/40 p-4 sm:items-center"
+          role="dialog"
+        >
+          <Card className="max-h-[90vh] w-full max-w-2xl overflow-y-auto">
+            <CardHeader>
+              <h2 className="text-lg font-semibold text-slate-950">Roll back resource version</h2>
+              <p className="mt-1 text-sm text-slate-600">
+                {rollbackDialog.resource.name} · Target version:{" "}
+                <span className="font-medium text-slate-900">
+                  {rollbackTarget === "" ? "none selected" : rollbackTarget}
+                </span>
+              </p>
+            </CardHeader>
+            <CardBody className="space-y-4">
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium text-slate-700">Eligible versions</legend>
+                {rollbackDialog.versions.map((version) => (
+                  <label
+                    className="flex items-start gap-2 rounded-md border border-slate-200 p-3 text-sm text-slate-700"
+                    key={version.version}
+                  >
+                    <input
+                      checked={rollbackTarget === version.version}
+                      className="mt-1 h-4 w-4"
+                      disabled={!version.eligible || rollbackPending}
+                      name="rollback-version"
+                      onChange={() => {
+                        setRollbackTarget(version.version);
+                        setRollbackConfirmed(false);
+                      }}
+                      type="radio"
+                      value={version.version}
+                    />
+                    <span className="min-w-0">
+                      <span className="block break-all font-medium text-slate-900">
+                        {version.label}
+                      </span>
+                      <span className="block text-xs text-slate-500">
+                        {version.isCurrent
+                          ? "Current version · not eligible for rollback"
+                          : version.eligible
+                            ? "Eligible historical version"
+                            : "Not eligible"}
+                      </span>
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+
+              {(() => {
+                const selected = rollbackDialog.versions.find(
+                  (version) => version.version === rollbackTarget
+                );
+                const current =
+                  rollbackDialog.versions.find((version) => version.isCurrent)?.resource ??
+                  rollbackDialog.resource;
+                if (selected === undefined) {
+                  return (
+                    <p className="text-sm text-slate-600">
+                      Select an eligible version to compare field-level changes.
+                    </p>
+                  );
+                }
+                const changes = diffResourceVersions(current, selected.resource).filter(
+                  (entry) => entry.changed
+                );
+                return (
+                  <div className="rounded-md border border-slate-200 p-3">
+                    <p className="text-sm font-medium text-slate-900">
+                      Field-level diff for target version {selected.version}
+                    </p>
+                    {changes.length === 0 ? (
+                      <p className="mt-2 text-xs text-slate-600">
+                        No field differences from the current version.
+                      </p>
+                    ) : (
+                      <ul className="mt-2 space-y-2 text-xs">
+                        {changes.map((change) => (
+                          <li className="rounded border border-slate-200 p-2" key={change.field}>
+                            <p className="font-medium text-slate-900">{change.label}</p>
+                            <p className="mt-1 break-all text-red-700">Current: {change.before}</p>
+                            <p className="mt-1 break-all text-teal-700">Target: {change.after}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })()}
+
+              <label className="flex items-start gap-2 text-sm text-slate-700">
+                <input
+                  aria-label={`Confirm rollback to version ${rollbackTarget}`}
+                  checked={rollbackConfirmed}
+                  className="mt-1 h-4 w-4 rounded border-slate-300"
+                  disabled={rollbackPending || rollbackTarget === ""}
+                  onChange={(event) => setRollbackConfirmed(event.target.checked)}
+                  type="checkbox"
+                />
+                <span>
+                  I confirm rolling back {rollbackDialog.resource.name} to target version{" "}
+                  <span className="font-medium text-slate-900">{rollbackTarget || "none"}</span>.
+                </span>
+              </label>
+
+              {rollbackError !== null ? (
+                <div
+                  className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800"
+                  role="alert"
+                >
+                  <p className="font-medium">{rollbackError.code}</p>
+                  <p className="mt-1">{rollbackError.message}</p>
+                </div>
+              ) : null}
+
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  disabled={rollbackPending}
+                  onClick={closeRollbackDialog}
+                  type="button"
+                  variant="secondary"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  disabled={rollbackPending || !rollbackConfirmed || rollbackTarget === ""}
+                  onClick={() => void submitRollback()}
+                  type="button"
+                  variant="primary"
+                >
+                  {rollbackPending ? "Rolling back" : "Confirm rollback"}
+                </Button>
+              </div>
+            </CardBody>
+          </Card>
+        </div>
+      ) : null}
     </>
   );
 }
@@ -344,17 +578,21 @@ function ResourceRow({
   editable,
   onDisable,
   onRestore,
+  onRollback,
   pending,
   resource,
-  restoreBlocked
+  restoreBlocked,
+  rollbackAllowed
 }: {
   duplicateHref: string;
   editable: boolean;
   onDisable: () => void;
   onRestore: () => void;
+  onRollback: () => void;
   pending: boolean;
   resource: Resource;
   restoreBlocked: boolean;
+  rollbackAllowed: boolean;
 }) {
   const inactive = resource.status === "inactive";
 
@@ -394,7 +632,7 @@ function ResourceRow({
           </Link>
           {editable ? (
             <>
-            <Link
+              <Link
                 aria-label={`Duplicate ${resource.name}`}
                 className="inline-flex min-h-9 items-center justify-center rounded-md border border-slate-300 bg-white px-2 text-slate-700 hover:bg-slate-50"
                 href={duplicateHref}
@@ -403,14 +641,27 @@ function ResourceRow({
                 <Copy aria-hidden="true" className="h-4 w-4" />
               </Link>
               <Link
-              aria-label={`Edit ${resource.name}`}
-              className="inline-flex min-h-9 items-center justify-center rounded-md border border-slate-300 bg-white px-2 text-slate-700 hover:bg-slate-50"
-              href={`/seller/new-resource?resourceId=${resource.id}`}
-              title="Edit resource"
-            >
-              <Pencil aria-hidden="true" className="h-4 w-4" />
-            </Link>
+                aria-label={`Edit ${resource.name}`}
+                className="inline-flex min-h-9 items-center justify-center rounded-md border border-slate-300 bg-white px-2 text-slate-700 hover:bg-slate-50"
+                href={`/seller/new-resource?resourceId=${resource.id}`}
+                title="Edit resource"
+              >
+                <Pencil aria-hidden="true" className="h-4 w-4" />
+              </Link>
             </>
+          ) : null}
+          {rollbackAllowed ? (
+            <Button
+              aria-label={`Rollback ${resource.name}`}
+              className="min-h-9 px-2"
+              disabled={pending}
+              onClick={onRollback}
+              title="Rollback resource version"
+              type="button"
+              variant="secondary"
+            >
+              <History aria-hidden="true" className="h-4 w-4" />
+            </Button>
           ) : null}
           {editable &&
             (inactive ? (
