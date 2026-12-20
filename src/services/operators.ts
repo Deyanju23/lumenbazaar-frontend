@@ -1,5 +1,6 @@
 import { apiClient, type LumenBazaarApiClient } from "@/services/api/client";
 import type {
+  CapabilityDocument,
   ConformanceRun,
   Health,
   NetworksResponse,
@@ -16,7 +17,6 @@ import {
 } from "@/fixtures/lumenbazaar";
 import { currentRuntimeMode } from "@/services/runtime-mode";
 
-
 export async function loadOperatorSnapshot(
   client: OperatorClient = apiClient,
   mode: RuntimeEnvironment = currentRuntimeMode()
@@ -25,8 +25,20 @@ export async function loadOperatorSnapshot(
     const checkedAt = new Date().toISOString();
     return {
       checkedAt,
+      capabilities: {
+        catalog: [{ enabled: true, name: "demo-catalog", version: "1.0.0" }],
+        checkedAt,
+        mcp: [{ enabled: true, name: "demo-mcp", version: "1.0.0" }],
+        operator: [{ enabled: true, name: "demo-operator", version: "1.0.0" }],
+        payment: [{ enabled: true, name: "demo-payment", version: "1.0.0" }],
+        sourceFreshness: "realtime"
+      },
       conformance: demoConformanceRun,
       healthRows: demoOperatorHealthRows(),
+      latencyRows: normalizeDependencyLatencies({
+        checkedAt,
+        demo: true
+      }),
       metrics: demoOperatorMetrics,
       networks: demoNetworks(),
       source: "demo",
@@ -42,14 +54,18 @@ export async function loadOperatorSnapshot(
   }
 
   const checkedAt = new Date().toISOString();
-  const [health, readiness, networksResponse, supported, conformance, version] =
+  const capabilitiesPromise = client.getCapabilities
+    ? client.getCapabilities()
+    : Promise.resolve(null);
+  const [health, readiness, networksResponse, supported, conformance, version, capabilities] =
     await Promise.allSettled([
       client.getHealth(),
       client.getReadiness(),
       client.getNetworks(),
       client.getSupported(),
       client.getLatestConformanceRun(),
-      client.getVersion()
+      client.getVersion(),
+      capabilitiesPromise
     ]);
   const networks = networksResponse.status === "fulfilled" ? networksResponse.value.networks : [];
   const results = {
@@ -64,16 +80,19 @@ export async function loadOperatorSnapshot(
     .filter(([, result]) => result.status === "rejected")
     .map(([name]) => name);
   const successful = Object.keys(results).length - unavailable.length;
+  const healthValue = health.status === "fulfilled" ? health.value : undefined;
+  const readinessValue = readiness.status === "fulfilled" ? readiness.value : undefined;
 
   return {
     checkedAt,
+    capabilities: capabilities.status === "fulfilled" ? capabilities.value : null,
     conformance: conformance.status === "fulfilled" ? conformance.value : null,
-    healthRows: liveHealthRows(
-      health.status === "fulfilled" ? health.value : undefined,
-      readiness.status === "fulfilled" ? readiness.value : undefined,
-      { networks },
-      checkedAt
-    ),
+    healthRows: liveHealthRows(healthValue, readinessValue, { networks }, checkedAt),
+    latencyRows: normalizeDependencyLatencies({
+      checkedAt,
+      health: healthValue,
+      readiness: readinessValue
+    }),
     metrics: {
       queueDepth: { "settlement-confirmation": null },
       settlementLatencyP95Ms: null,
@@ -86,9 +105,13 @@ export async function loadOperatorSnapshot(
         ? supported.value
         : { extensions: [], kinds: [], signers: {} },
     version: version.status === "fulfilled" ? version.value : null,
-    warnings: [...unavailable, "metrics"]
+    warnings:
+      capabilities.status === "rejected"
+        ? [...unavailable, "capabilities", "metrics"]
+        : [...unavailable, "metrics"]
   };
 }
+
 export type OperatorHealthStatus = "operational" | "degraded" | "down" | "unknown";
 
 export type NetworkProbeStatus = "operational" | "degraded" | "unavailable" | "unknown";
@@ -129,10 +152,35 @@ export type OperatorHealthRow = {
   status: OperatorHealthStatus;
 };
 
+export type DependencyLatencyName = "API" | "Database" | "Redis" | "Horizon" | "RPC" | "Worker";
+
+export type DependencyLatencyState = "healthy" | "warning" | "critical" | "unavailable";
+
+export type DependencyLatencyRow = {
+  availability: "available" | "unavailable";
+  detail: string;
+  latencyMs: number | null;
+  name: DependencyLatencyName;
+  observedAt: string | null;
+  state: DependencyLatencyState;
+  thresholdMs: number;
+};
+
+export const DEPENDENCY_LATENCY_THRESHOLDS_MS: Record<DependencyLatencyName, number> = {
+  API: 500,
+  Database: 150,
+  Horizon: 1000,
+  RPC: 1000,
+  Redis: 50,
+  Worker: 2000
+};
+
 export type OperatorSnapshot = {
+  capabilities?: CapabilityDocument | null;
   checkedAt: string;
   conformance: ConformanceRun | null;
   healthRows: OperatorHealthRow[];
+  latencyRows?: DependencyLatencyRow[];
   metrics: {
     queueDepth: Record<string, number | null>;
     settlementLatencyP95Ms: number | null;
@@ -147,98 +195,134 @@ export type OperatorSnapshot = {
 
 type OperatorClient = Pick<
   LumenBazaarApiClient,
-  |"getCapabilities"
   | "getHealth"
   | "getLatestConformanceRun"
   | "getNetworks"
   | "getReadiness"
   | "getSupported"
   | "getVersion"
->;
+> &
+  Partial<Pick<LumenBazaarApiClient, "getCapabilities">>;
 
 type NetworkProbeClient = Pick<LumenBazaarApiClient, "getHealth" | "getReadiness">;
 
-export async function loadOperatorSnapshot(
-  client: OperatorClient = apiClient,
-  mode: RuntimeEnvironment = currentRuntimeMode()
-): Promise<OperatorSnapshot & { capabilities?: import("@/services/api/schemas").CapabilityDocument | null }> {
-  if (isDemoMode(mode)) {
-    const checkedAt = new Date().toISOString();
-    return {
-      checkedAt,
-      capabilities: {
-        catalog: [{ name: "demo-catalog", enabled: true, version: "1.0.0" }],
-        mcp: [{ name: "demo-mcp", enabled: true, version: "1.0.0" }],
-        operator: [{ name: "demo-operator", enabled: true, version: "1.0.0" }],
-        payment: [{ name: "demo-payment", enabled: true, version: "1.0.0" }],
-        checkedAt,
-        sourceFreshness: "realtime"
-      },
-      conformance: demoConformanceRun,
-      healthRows: demoOperatorHealthRows(),
-      metrics: demoOperatorMetrics,
-      networks: demoNetworks(),
-      source: "demo",
-      supported: demoSupportedPaymentSchemes,
-      version: {
-        commit: "demo-build",
-        environment: "demo",
-        service: "lumenbazaar-backend",
-        version: "0.1.0"
-      },
-      warnings: []
-    };
+export function classifyDependencyLatency(
+  latencyMs: number | null | undefined,
+  thresholdMs: number
+): DependencyLatencyState {
+  if (typeof latencyMs !== "number" || !Number.isFinite(latencyMs) || latencyMs < 0) {
+    return "unavailable";
   }
+  if (latencyMs <= thresholdMs) return "healthy";
+  if (latencyMs <= thresholdMs * 2) return "warning";
+  return "critical";
+}
 
-  const checkedAt = new Date().toISOString();
-  const [health, readiness, networksResponse, supported, conformance, version, capabilities] =
-    await Promise.allSettled([
-      client.getHealth(),
-      client.getReadiness(),
-      client.getNetworks(),
-      client.getSupported(),
-      client.getLatestConformanceRun(),
-      client.getVersion(),
-      client.getCapabilities()
-    ]);
-  const networks = networksResponse.status === "fulfilled" ? networksResponse.value.networks : [];
-  const results = {
-    health,
-    readiness,
-    networks: networksResponse,
-    supported,
-    conformance,
-    version
-  };
-  const unavailable = Object.entries(results)
-    .filter(([, result]) => result.status === "rejected")
-    .map(([name]) => name);
-  const successful = Object.keys(results).length - unavailable.length;
+function latencyRow(
+  name: DependencyLatencyName,
+  latencyMs: number | null | undefined,
+  observedAt: string | null,
+  unavailableDetail: string
+): DependencyLatencyRow {
+  const thresholdMs = DEPENDENCY_LATENCY_THRESHOLDS_MS[name];
+  const available = typeof latencyMs === "number" && Number.isFinite(latencyMs) && latencyMs >= 0;
+  const value: number | null = available ? (latencyMs as number) : null;
 
   return {
-    checkedAt,
-    capabilities: capabilities.status === "fulfilled" ? capabilities.value : null,
-    conformance: conformance.status === "fulfilled" ? conformance.value : null,
-    healthRows: liveHealthRows(
-      health.status === "fulfilled" ? health.value : undefined,
-      readiness.status === "fulfilled" ? readiness.value : undefined,
-      { networks },
-      checkedAt
-    ),
-    metrics: {
-      queueDepth: { "settlement-confirmation": null },
-      settlementLatencyP95Ms: null,
-      settlementSuccessRate: null
-    },
-    networks,
-    source: successful === 0 ? "unavailable" : unavailable.length === 0 ? "api" : "partial",
-    supported:
-      supported.status === "fulfilled"
-        ? supported.value
-        : { extensions: [], kinds: [], signers: {} },
-    version: version.status === "fulfilled" ? version.value : null,
-    warnings: [...unavailable, "metrics"]
+    availability: available ? "available" : "unavailable",
+    detail:
+      value !== null
+        ? `Measured ${latencyLabel(value)} against a ${thresholdMs} ms threshold.`
+        : unavailableDetail,
+    latencyMs: value,
+    name,
+    observedAt: available ? observedAt : null,
+    state: classifyDependencyLatency(value, thresholdMs),
+    thresholdMs
   };
+}
+
+function latencyLabel(value: number) {
+  return value === 0 ? "0 ms (zero latency)" : `${Math.round(value)} ms`;
+}
+
+/**
+ * Normalizes dependency latency measurements from operator health and
+ * readiness responses. Missing measurements stay explicitly unavailable and
+ * are never confused with a healthy 0 ms reading.
+ */
+export function normalizeDependencyLatencies(input: {
+  checkedAt: string;
+  demo?: boolean;
+  health?: Health;
+  readiness?: Readiness;
+  workerLatencyMs?: number | null;
+}): DependencyLatencyRow[] {
+  const { checkedAt, health, readiness } = input;
+  const observedAt = checkedAt;
+
+  if (input.demo) {
+    return [
+      latencyRow("API", 42, observedAt, "API latency measurement is unavailable."),
+      latencyRow("Database", 8, observedAt, "Database latency measurement is unavailable."),
+      latencyRow("Redis", 0, observedAt, "Redis latency measurement is unavailable."),
+      latencyRow("Horizon", 180, observedAt, "Horizon latency measurement is unavailable."),
+      latencyRow("RPC", 120, observedAt, "RPC latency measurement is unavailable."),
+      latencyRow("Worker", 300, observedAt, "Worker latency measurement is unavailable.")
+    ];
+  }
+
+  const readinessObservedAt = readiness === undefined ? null : observedAt;
+
+  return [
+    latencyRow(
+      "API",
+      health?.latencyMs,
+      health === undefined ? null : observedAt,
+      health === undefined
+        ? "API health could not be verified."
+        : "API latency measurement is unavailable."
+    ),
+    latencyRow(
+      "Database",
+      readiness?.checks.database.latencyMs,
+      readinessObservedAt,
+      readiness === undefined
+        ? "Database readiness is unavailable."
+        : "Database latency measurement is unavailable."
+    ),
+    latencyRow(
+      "Redis",
+      readiness?.checks.redis.latencyMs,
+      readinessObservedAt,
+      readiness === undefined
+        ? "Redis readiness is unavailable."
+        : "Redis latency measurement is unavailable."
+    ),
+    latencyRow(
+      "Horizon",
+      readiness?.checks.horizon.latencyMs,
+      readinessObservedAt,
+      readiness === undefined
+        ? "Horizon readiness is unavailable."
+        : "Horizon latency measurement is unavailable."
+    ),
+    latencyRow(
+      "RPC",
+      readiness?.checks.stellarRpc.latencyMs,
+      readinessObservedAt,
+      readiness === undefined
+        ? "RPC readiness is unavailable."
+        : "RPC latency measurement is unavailable."
+    ),
+    latencyRow(
+      "Worker",
+      input.workerLatencyMs,
+      input.workerLatencyMs === null || input.workerLatencyMs === undefined ? null : observedAt,
+      "Worker latency is unavailable through the operator API."
+    )
+  ];
+}
 
 /**
  * Read-only connectivity probe for the global status banner.

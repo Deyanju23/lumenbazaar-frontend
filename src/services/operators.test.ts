@@ -4,8 +4,10 @@ import { demoConformanceRun, demoSupportedPaymentSchemes } from "@/fixtures/lume
 
 import {
   assessNetworkStatus,
+  classifyDependencyLatency,
   conformanceEndpointStatus,
   loadOperatorSnapshot,
+  normalizeDependencyLatencies,
   networkAnnouncementKey,
   nextNetworkAnnouncement,
   probeNetworkStatus,
@@ -143,6 +145,57 @@ describe("operator services", () => {
     expect(snapshot.healthRows.find((row) => row.name === "API")?.status).toBe("operational");
     expect(snapshot.healthRows.find((row) => row.name === "RPC")?.status).toBe("unknown");
     expect(snapshot.warnings).toContain("readiness");
+  });
+
+  it("normalizes dependency latencies and separates unavailable from healthy zero", () => {
+    const rows = normalizeDependencyLatencies({
+      checkedAt: "2026-12-20T10:00:00.000Z",
+      health: { app: "api", latencyMs: 25, ok: true, service: "lumenbazaar-backend" },
+      readiness: {
+        capabilities: { exact: true, upto: false },
+        checks: {
+          assets: { status: "ready" },
+          database: { latencyMs: 80, status: "ready" },
+          horizon: { latencyMs: 0, status: "ready" },
+          migrations: { status: "ready" },
+          redis: { latencyMs: 900, status: "ready" },
+          signer: { status: "ready" },
+          stellarRpc: { status: "ready" }
+        },
+        environment: "testnet",
+        ok: true
+      }
+    });
+
+    const byName = Object.fromEntries(rows.map((row) => [row.name, row]));
+    expect(byName.API).toMatchObject({
+      availability: "available",
+      latencyMs: 25,
+      state: "healthy"
+    });
+    expect(byName.Database).toMatchObject({ latencyMs: 80, state: "healthy" });
+    expect(byName.Horizon).toMatchObject({
+      availability: "available",
+      latencyMs: 0,
+      observedAt: "2026-12-20T10:00:00.000Z",
+      state: "healthy"
+    });
+    expect(byName.Redis).toMatchObject({ state: "critical" });
+    expect(byName.RPC).toMatchObject({
+      availability: "unavailable",
+      latencyMs: null,
+      observedAt: null,
+      state: "unavailable"
+    });
+    expect(byName.Worker).toMatchObject({ availability: "unavailable", latencyMs: null });
+  });
+
+  it("classifies threshold breaches and invalid measurements safely", () => {
+    expect(classifyDependencyLatency(50, 50)).toBe("healthy");
+    expect(classifyDependencyLatency(51, 50)).toBe("warning");
+    expect(classifyDependencyLatency(101, 50)).toBe("critical");
+    expect(classifyDependencyLatency(null, 50)).toBe("unavailable");
+    expect(classifyDependencyLatency(-1, 50)).toBe("unavailable");
   });
 
   it("summarizes conformance endpoint status by result severity", () => {
