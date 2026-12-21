@@ -272,6 +272,13 @@ describe("PaymentChallengePanel", () => {
 
     const summary = writeText.mock.calls[0]?.[0] as string;
     expect(summary).toContain("Network: stellar:testnet");
+    expect(summary).toContain("Atomic amount: 500000");
+    expect(summary).toContain(`Pay-to address: ${requirement.payTo}`);
+    expect(summary).toContain("Challenge identifier: fp-detail");
+    expect(summary).toContain("Expiry (UTC): 1970-01-01T00:01:01.000Z");
+    expect(summary).not.toContain("sessionToken");
+    expect(summary).not.toContain("sk-abcdef");
+    expect(summary).not.toContain("payment-signature");
   });
 
   it("deduplicates repeated polling updates and announces payment state transitions correctly", async () => {

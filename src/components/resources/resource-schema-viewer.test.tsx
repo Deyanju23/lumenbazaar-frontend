@@ -10,6 +10,25 @@ afterEach(() => {
 });
 
 describe("ResourceSchemaViewer", () => {
+  it("isolates renderer failures in a single panel with retry and sanitization", () => {
+    const originalConsoleError = console.error;
+    console.error = () => {};
+    try {
+    const badSchema = null as any;
+    render(
+      <ResourceSchemaViewer
+        inputSchema={badSchema}
+        outputSchema={{ type: "object", properties: { ok: { type: "string" } } }}
+      />
+    );
+
+      expect(screen.getByText("Unable to render Input schema")).toBeInTheDocument();
+      expect(screen.getByText("Schema valid")).toBeInTheDocument();
+    } finally {
+      console.error = originalConsoleError;
+    }
+  });
+
   it("virtualizes large schemas", () => {
     const largeProperties: Record<string, { type: string }> = {};
     for (let i = 0; i < SCHEMA_VIRTUALIZATION_THRESHOLD + 1; i++) {

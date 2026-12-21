@@ -336,6 +336,29 @@ export const resourceSchema = z.object({
 
 export type Resource = z.infer<typeof resourceSchema>;
 
+export const resourceUnpublishImpactCategorySchema = z
+  .object({
+    count: z.number().int().nonnegative().optional(),
+    status: z.string().optional(),
+    summary: z.string().optional()
+  })
+  .passthrough();
+
+export const resourceUnpublishImpactSchema = z
+  .object({
+    activeStatus: resourceUnpublishImpactCategorySchema,
+    discovery: resourceUnpublishImpactCategorySchema,
+    observedAt: z.string(),
+    recentPaidActivity: resourceUnpublishImpactCategorySchema,
+    resourceId: z.string(),
+    resourceStatus: resourceStatusSchema.optional(),
+    resourceUpdatedAt: z.string().optional(),
+    webhook: resourceUnpublishImpactCategorySchema
+  })
+  .passthrough();
+
+export type ResourceUnpublishImpact = z.infer<typeof resourceUnpublishImpactSchema>;
+
 export const resourcePaymentSummarySchema = z.object({
   amount: z.string(),
   assetCode: z.string(),

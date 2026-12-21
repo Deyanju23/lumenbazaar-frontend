@@ -143,9 +143,7 @@ describe("ReceiptDetailSummary", () => {
 
     expect(screen.getByText("pending")).toBeInTheDocument();
     expect(screen.getByText("Pending settlement")).toBeInTheDocument();
-    expect(
-      screen.getByText(/awaiting finalization on the Stellar network/)
-    ).toBeInTheDocument();
+    expect(screen.getByText(/awaiting finalization on the Stellar network/)).toBeInTheDocument();
   });
 
   it("displays finality confirmation with transaction hash and ledger", () => {
@@ -431,13 +429,17 @@ describe("ReceiptDetailSummary", () => {
 
     // Should still show finality confirmation section
     expect(screen.getByText("Finality confirmation")).toBeInTheDocument();
-    
+
     // Should display the hash
     expect(screen.getByText("invalid_hash_format")).toBeInTheDocument();
 
     // Should show warning instead of link
-    expect(screen.getByText(/Transaction hash is invalid and cannot be verified/)).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /View on Stellar explorer/ })).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Transaction hash is invalid and cannot be verified/)
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: /View on Stellar explorer/ })
+    ).not.toBeInTheDocument();
   });
 
   it("does not display finality section for finalized receipt with no transaction hash", () => {
@@ -494,9 +496,7 @@ describe("ReceiptDetailSummary", () => {
 
     expect(screen.getByText("Finality confirmation")).toBeInTheDocument();
     expect(screen.getByText("789456")).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: /View on Stellar explorer/ })
-    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /View on Stellar explorer/ })).toBeInTheDocument();
   });
 
   it("handles transaction hash with null ledger gracefully", () => {
@@ -525,9 +525,7 @@ describe("ReceiptDetailSummary", () => {
 
     expect(screen.getByText("Finality confirmation")).toBeInTheDocument();
     expect(screen.getByText("Unknown")).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: /View on Stellar explorer/ })
-    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /View on Stellar explorer/ })).toBeInTheDocument();
   });
 
   it("handles transaction hash with null settlement time gracefully", () => {
@@ -556,8 +554,69 @@ describe("ReceiptDetailSummary", () => {
 
     expect(screen.getByText("Finality confirmation")).toBeInTheDocument();
     expect(screen.getByText("Pending")).toBeInTheDocument(); // Fallback text for missing settledAt
-    expect(
-      screen.getByRole("link", { name: /View on Stellar explorer/ })
-    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /View on Stellar explorer/ })).toBeInTheDocument();
+  });
+
+  it("renders a Print receipt button that calls window.print", () => {
+    const receipt: Receipt = {
+      amount: "100",
+      assetCode: "USDC",
+      assetIssuer: "GBUQWP3BOUZX34ULNQG23RQ6F4BVWBRXM6LSV7XYJJJX34ZPUSC6D6P2",
+      correlationId: "corr_print",
+      createdAt: "2026-10-15T10:00:00Z",
+      evidenceHash: "hash_print",
+      failureCode: null,
+      failureReason: null,
+      id: "receipt_print",
+      ledger: 12345,
+      network: "stellar:testnet",
+      paymentAttemptId: "attempt_print",
+      resourceId: null,
+      sellerId: null,
+      settledAt: "2026-10-15T10:05:00Z",
+      status: "finalized",
+      transactionHash: "abc123def456abc123def456abc123def456abc123def456abc123def456abc1",
+      updatedAt: "2026-10-15T10:05:00Z"
+    };
+
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+    render(<ReceiptDetailSummary receipt={receipt} />);
+
+    const printBtn = screen.getByRole("button", { name: "Print receipt" });
+    expect(printBtn).toBeInTheDocument();
+
+    printBtn.click();
+    expect(printSpy).toHaveBeenCalledOnce();
+
+    printSpy.mockRestore();
+  });
+
+  it("print button wrapper carries no-print class so it is hidden on paper", () => {
+    const receipt: Receipt = {
+      amount: "100",
+      assetCode: "USDC",
+      assetIssuer: "GBUQWP3BOUZX34ULNQG23RQ6F4BVWBRXM6LSV7XYJJJX34ZPUSC6D6P2",
+      correlationId: "corr_noprint",
+      createdAt: "2026-10-15T10:00:00Z",
+      evidenceHash: "hash_noprint",
+      failureCode: null,
+      failureReason: null,
+      id: "receipt_noprint",
+      ledger: 12345,
+      network: "stellar:testnet",
+      paymentAttemptId: "attempt_noprint",
+      resourceId: null,
+      sellerId: null,
+      settledAt: "2026-10-15T10:05:00Z",
+      status: "finalized",
+      transactionHash: "abc123def456abc123def456abc123def456abc123def456abc123def456abc1",
+      updatedAt: "2026-10-15T10:05:00Z"
+    };
+
+    render(<ReceiptDetailSummary receipt={receipt} />);
+
+    const printBtn = screen.getByRole("button", { name: "Print receipt" });
+    expect(printBtn.closest(".no-print")).not.toBeNull();
   });
 });

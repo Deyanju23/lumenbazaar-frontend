@@ -26,6 +26,46 @@ type ResourceSchemaViewerProps = {
   outputSchema: JsonObject;
 };
 
+type SchemaBoundaryProps = {
+  children: ReactNode;
+  panelName: string;
+};
+
+type SchemaBoundaryState = {
+  hasError: boolean;
+  error: unknown;
+  errorKey: number;
+};
+
+class SchemaErrorBoundary extends Component<SchemaBoundaryProps, SchemaBoundaryState> {
+  state: SchemaBoundaryState = { hasError: false, error: null, errorKey: 0 };
+
+  static getDerivedStateFromError(error: unknown): Partial<SchemaBoundaryState> {
+    return { hasError: true, error };
+  }
+
+  handleRetry = () => {
+    this.setState((prev) => ({ hasError: false, error: null, errorKey: prev.errorKey + 1 }));
+  };
+
+  render() {
+    if (this.state.hasError) {
+      const sanitized = sanitizeSchemaError(this.state.error);
+      return (
+        <div key={this.state.errorKey} className="space-y-3">
+          <ErrorState
+            code={sanitized.diagnosticCode}
+            description={sanitized.message}
+            onRetry={this.handleRetry}
+            title={`Unable to render ${this.props.panelName}`}
+          />
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function ResourceSchemaViewer({ inputSchema, outputSchema }: ResourceSchemaViewerProps) {
   const [copied, setCopied] = useState<string | null>(null);
   const status = validateResourceSchemas(inputSchema, outputSchema);
@@ -64,6 +104,7 @@ export function ResourceSchemaViewer({ inputSchema, outputSchema }: ResourceSche
           </ul>
         ) : null}
         <div className="grid gap-4 xl:grid-cols-2">
+          <SchemaErrorBoundary panelName="Input schema">
           <SchemaPanel
             copied={copied === "input"}
             label="Input schema"
@@ -71,6 +112,8 @@ export function ResourceSchemaViewer({ inputSchema, outputSchema }: ResourceSche
             schema={inputSchema}
             section="input"
           />
+          </SchemaErrorBoundary>
+          <SchemaErrorBoundary panelName="Output schema">
           <SchemaPanel
             copied={copied === "output"}
             label="Output schema"
@@ -78,6 +121,7 @@ export function ResourceSchemaViewer({ inputSchema, outputSchema }: ResourceSche
             schema={outputSchema}
             section="output"
           />
+          </SchemaErrorBoundary>
         </div>
       </CardBody>
     </Card>

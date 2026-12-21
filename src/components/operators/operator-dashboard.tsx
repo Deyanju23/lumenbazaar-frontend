@@ -4,11 +4,14 @@ import { DependencyLatencyPanel } from "./dependency-latency-panel";
 export function OperatorDashboard() {
   const { snapshot, loading, error } = useOperatorSnapshot();
 
-  if (loading) {
+export function OperatorDashboard({ viewKey = "dashboard" }: { viewKey?: import("@/services/settings").OperatorViewKey }) {
+  const { snapshot, loading, error, refreshInterval, setRefreshInterval, lastSuccessfulRefresh, refresh } = useOperatorSnapshot(viewKey);
+
+  if (loading && !snapshot) {
     return <div className="p-6">Loading operator snapshot...</div>;
   }
 
-  if (error) {
+  if (error && !snapshot) {
     return <div className="p-6 text-red-600">Error loading operator snapshot: {error.message}</div>;
   }
 

@@ -67,8 +67,26 @@ export function buildExampleFromSchema(schema: JsonObject): JsonObject {
   const merged = mergedExampleSchema(schema, schema, []);
   const properties = merged.properties;
 
-  if (!isPlainObject(properties)) {
-    return {};
+export function generateSchemaExample(schema: JsonObject, depth = 0, seenRefs = new Set<string>): JsonValue {
+  if (depth > 5) {
+    return null;
+  }
+
+  if (!isPlainObject(schema)) {
+    return null;
+  }
+
+  const ref = schema["$ref"];
+  if (typeof ref === "string") {
+    if (seenRefs.has(ref)) {
+      return null;
+    }
+    seenRefs.add(ref);
+  }
+
+  const examples = schema.examples;
+  if (Array.isArray(examples) && examples.length > 0) {
+    return (examples[0] ?? null) as JsonValue;
   }
 
   return Object.fromEntries(

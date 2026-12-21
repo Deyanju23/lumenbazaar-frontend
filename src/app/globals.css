@@ -190,6 +190,55 @@ textarea {
   font: inherit;
 }
 
+/* Print styles for the settlement receipt view */
+@media print {
+  /* Hide application chrome: navigation, controls, banners */
+  nav,
+  header,
+  footer,
+  [data-no-print],
+  .no-print {
+    display: none !important;
+  }
+
+  body {
+    background: #ffffff;
+    color: #000000;
+    font-size: 11pt;
+  }
+
+  /* Allow cards to break across pages */
+  [class*="Card"],
+  [class*="card"] {
+    break-inside: avoid;
+    border: 1px solid #d0d5dd !important;
+    box-shadow: none !important;
+    margin-bottom: 12pt;
+  }
+
+  /* Ensure hashes and addresses wrap properly on paper */
+  .break-all,
+  [class*="break-all"] {
+    word-break: break-all;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  /* Show href values next to external links so the URL is readable on paper */
+  a[href^="https://"]::after {
+    content: " (" attr(href) ")";
+    font-size: 9pt;
+    color: #475467;
+  }
+
+  /* Avoid orphaned headings at page boundaries */
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+}
+
 /* Respect user's motion preferences */
 @media (prefers-reduced-motion: reduce) {
   :root {
