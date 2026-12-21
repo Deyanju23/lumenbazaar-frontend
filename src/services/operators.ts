@@ -57,11 +57,35 @@ export type OperatorHealthRow = {
   status: OperatorHealthStatus;
 };
 
+export type DependencyLatencyName = "API" | "Database" | "Redis" | "Horizon" | "RPC" | "Worker";
+
+export type DependencyLatencyState = "healthy" | "warning" | "critical" | "unavailable";
+
+export type DependencyLatencyRow = {
+  availability: "available" | "unavailable";
+  detail: string;
+  latencyMs: number | null;
+  name: DependencyLatencyName;
+  observedAt: string | null;
+  state: DependencyLatencyState;
+  thresholdMs: number;
+};
+
+export const DEPENDENCY_LATENCY_THRESHOLDS_MS: Record<DependencyLatencyName, number> = {
+  API: 500,
+  Database: 150,
+  Horizon: 1000,
+  RPC: 1000,
+  Redis: 50,
+  Worker: 2000
+};
+
 export type OperatorSnapshot = {
   capabilities?: CapabilityDocument | null;
   checkedAt: string;
   conformance: ConformanceRun | null;
   healthRows: OperatorHealthRow[];
+  latencyRows?: DependencyLatencyRow[];
   metrics: {
     queueDepth: Record<string, number | null>;
     settlementLatencyP95Ms: number | null;
@@ -117,6 +141,10 @@ export async function loadOperatorSnapshot(
       warnings: []
     };
   }
+  if (latencyMs <= thresholdMs) return "healthy";
+  if (latencyMs <= thresholdMs * 2) return "warning";
+  return "critical";
+}
 
   const checkedAt = new Date().toISOString();
   const [health, readiness, networksResponse, supported, conformance, version, capabilities] =

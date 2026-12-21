@@ -24,7 +24,34 @@ export type TelemetryEventType =
   | "settlement_completed"
   | "settlement_failed"
   | "ui_error_displayed"
-  | "app_initialized";
+  | "app_initialized"
+  | "route_transition_timing"
+  | "web_vital_reported";
+
+export type CoarseRouteId =
+  | "home"
+  | "explore"
+  | "resources"
+  | "resource_detail"
+  | "seller"
+  | "payments"
+  | "receipts"
+  | "playground"
+  | "operators"
+  | "operator_health"
+  | "operator_conformance"
+  | "settings"
+  | "transactions"
+  | "docs"
+  | "unknown";
+
+export type NavigationType = "initial_load" | "client_navigation";
+
+export type RuntimeModeTelemetry = "demo" | "local" | "testnet" | "mainnet";
+
+export type WebVitalMetric = "CLS" | "FCP" | "INP" | "LCP" | "TTFB";
+
+export type WebVitalRating = "good" | "needs-improvement" | "poor";
 
 /**
  * Bounded set of wallet connection error codes.
@@ -57,7 +84,11 @@ export type ResourceType = "service" | "data";
 /**
  * Bounded consent status enum.
  */
-export type ConsentStatus = "enabled" | "disabled_by_config" | "disabled_by_consent" | "no_consent_given";
+export type ConsentStatus =
+  | "enabled"
+  | "disabled_by_config"
+  | "disabled_by_consent"
+  | "no_consent_given";
 
 /**
  * Common telemetry context included with every event.
@@ -71,7 +102,7 @@ export type TelemetryContext = {
 /**
  * Event-specific payload type unions. Only allowlisted fields per event type.
  */
-export type TelemetryEventData = 
+export type TelemetryEventData =
   | { type: "wallet_connect_attempt"; status: "initiated"; errorCode?: WalletErrorCode | null }
   | { type: "wallet_connect_success" }
   | { type: "payment_verification_attempted"; resourceType: ResourceType; assetCode: string }
@@ -87,7 +118,22 @@ export type TelemetryEventData =
   | { type: "settlement_completed"; duration_ms: number }
   | { type: "settlement_failed"; errorCategory: ErrorCategory; duration_ms: number }
   | { type: "ui_error_displayed"; errorCategory: ErrorCategory; source: string }
-  | { type: "app_initialized"; telemetryEnabled: boolean; consentStatus: ConsentStatus };
+  | { type: "app_initialized"; telemetryEnabled: boolean; consentStatus: ConsentStatus }
+  | {
+      type: "route_transition_timing";
+      routeId: CoarseRouteId;
+      navigationType: NavigationType;
+      runtimeMode: RuntimeModeTelemetry;
+      duration_ms: number;
+    }
+  | {
+      type: "web_vital_reported";
+      routeId: CoarseRouteId;
+      runtimeMode: RuntimeModeTelemetry;
+      metric: WebVitalMetric;
+      value: number;
+      rating: WebVitalRating;
+    };
 
 /**
  * Complete telemetry event structure. All events routed through TelemetryService.

@@ -2,6 +2,7 @@ import { demoReceipts, demoResources, demoSellers, findDemoSeller } from "@/fixt
 import { sumDecimalAmounts } from "@/lib/amount-formatter";
 import type { NetworkId } from "@/config/networks";
 import {
+  resourceUnpublishImpactSchema,
   sellerWebhookHealthSchema,
   type EndpointTlsCertificate,
   type Receipt,
@@ -12,6 +13,28 @@ import {
 import { loadRuntimeConfig, type RuntimeEnvironment } from "@/config/runtime";
 import { paymentActivityStatus, type PaymentActivity } from "@/services/payments";
 import { currentRuntimeMode, requireDemoMode } from "@/services/runtime-mode";
+
+export type UnpublishImpactStatus = "none" | "affected" | "unknown";
+
+export type UnpublishImpactCategory = {
+  key: string;
+  label: string;
+  status: UnpublishImpactStatus;
+  summary: string;
+};
+
+export type ResourceUnpublishImpactSummary = {
+  categories: UnpublishImpactCategory[];
+  observedAt: string;
+  resourceId: string;
+  resourceStatus: Resource["status"] | "unknown";
+  resourceUpdatedAt: string | null;
+  unknownCategoryKeys: string[];
+};
+
+export type ResourceUnpublishImpactResult =
+  | { status: "available"; summary: ResourceUnpublishImpactSummary }
+  | { status: "unavailable" };
 
 export type CertificateExpiryStatus = "healthy" | "expiring_soon" | "expired" | "unknown";
 
@@ -73,6 +96,196 @@ export function loadSellerEndpointTlsHealth(_sellerId?: string): EndpointTlsCert
     status: "valid",
     validTo: new Date(Date.now() + 90 * 86400 * 1000).toISOString()
   };
+}
+
+const knownImpactCategories: ReadonlyArray<{
+  key: "activeStatus" | "recentPaidActivity" | "webhook" | "discovery";
+  label: string;
+}> = [
+  { key: "activeStatus", label: "Active status" },
+  { key: "recentPaidActivity", label: "Recent paid activity" },
+  { key: "webhook", label: "Webhook delivery" },
+  { key: "discovery", label: "Discovery listing" }
+];
+
+const impactEnvelopeKeys = new Set([
+  "activeStatus",
+  "discovery",
+  "observedAt",
+  "recentPaidActivity",
+  "resourceId",
+  "resourceStatus",
+  "resourceUpdatedAt",
+  "webhook"
+]);
+
+/**
+ * Loads a read-only unpublish-impact summary. It never mutates resource state,
+ * discards unknown response fields except for their category names, and fails
+ * closed when the backend returns an invalid or unavailable summary.
+ */
+export async function loadResourceUnpublishImpact(
+  resourceId: string,
+  {
+    baseUrl = loadRuntimeConfig().apiBaseUrl,
+    fetchImpl = (input, init) => fetch(input, init),
+    mode = currentRuntimeMode(),
+    resource
+  }: {
+    baseUrl?: string;
+    fetchImpl?: typeof fetch;
+    mode?: RuntimeEnvironment;
+    resource?: Resource;
+  } = {}
+): Promise<ResourceUnpublishImpactResult> {
+  if (!resourceId.trim()) return { status: "unavailable" };
+
+  if (mode === "demo") {
+    const demoResource = resource ?? demoResources.find((item) => item.id === resourceId);
+    if (demoResource === undefined) return { status: "unavailable" };
+    return { status: "available", summary: buildDemoUnpublishImpact(demoResource) };
+  }
+
+  let response: Response;
+  try {
+    response = await fetchImpl(
+      `${baseUrl.replace(/\/$/, "")}/v1/resources/${encodeURIComponent(resourceId)}/unpublish-impact`,
+      {
+        cache: "no-store",
+        credentials: "include",
+        headers: { Accept: "application/json" },
+        method: "GET"
+      }
+    );
+  } catch {
+    return { status: "unavailable" };
+  }
+
+  if (!response.ok) return { status: "unavailable" };
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return { status: "unavailable" };
+  }
+
+  const parsed = resourceUnpublishImpactSchema.safeParse(body);
+  if (!parsed.success || parsed.data.resourceId !== resourceId) {
+    return { status: "unavailable" };
+  }
+
+  const data = parsed.data;
+  const categories: UnpublishImpactCategory[] = knownImpactCategories.map(({ key, label }) => {
+    const raw = data[key];
+    const status = normalizeImpactStatus(raw.status);
+    return {
+      key,
+      label,
+      status,
+      summary:
+        typeof raw.summary === "string" && raw.summary.trim().length > 0
+          ? raw.summary
+          : defaultImpactSummary(label, status)
+    };
+  });
+
+  const unknownCategoryKeys = Object.keys(data).filter((key) => !impactEnvelopeKeys.has(key));
+  for (const key of unknownCategoryKeys) {
+    categories.push({
+      key,
+      label: humanizeKey(key),
+      status: "unknown",
+      summary: "Unknown impact category reported by the backend. Review before confirming."
+    });
+  }
+
+  return {
+    status: "available",
+    summary: {
+      categories,
+      observedAt: data.observedAt,
+      resourceId: data.resourceId,
+      resourceStatus: data.resourceStatus ?? "unknown",
+      resourceUpdatedAt: data.resourceUpdatedAt ?? null,
+      unknownCategoryKeys
+    }
+  };
+}
+
+function buildDemoUnpublishImpact(resource: Resource): ResourceUnpublishImpactSummary {
+  const receiptCount = demoReceipts.filter((receipt) => receipt.resourceId === resource.id).length;
+  const active = resource.status === "active";
+
+  return {
+    categories: [
+      {
+        key: "activeStatus",
+        label: "Active status",
+        status: active ? "affected" : "none",
+        summary: active
+          ? "This resource is active and will stop being offered to buyers."
+          : "This resource is not active, so buyers are not affected."
+      },
+      {
+        key: "recentPaidActivity",
+        label: "Recent paid activity",
+        status: receiptCount > 0 ? "affected" : "none",
+        summary:
+          receiptCount > 0
+            ? `${receiptCount} recent paid receipt${
+                receiptCount === 1 ? "" : "s"
+              } exist for this resource. Existing settlements are not changed.`
+            : "No recent paid activity is recorded for this resource."
+      },
+      {
+        key: "webhook",
+        label: "Webhook delivery",
+        status: active ? "affected" : "none",
+        summary: active
+          ? "New payment notifications for this resource will stop after unpublishing."
+          : "No webhook deliveries are expected for an inactive resource."
+      },
+      {
+        key: "discovery",
+        label: "Discovery listing",
+        status: active ? "affected" : "none",
+        summary: active
+          ? "The resource will be removed from search and discovery listings."
+          : "The resource is already absent from discovery."
+      }
+    ],
+    observedAt: new Date().toISOString(),
+    resourceId: resource.id,
+    resourceStatus: resource.status,
+    resourceUpdatedAt: resource.updatedAt,
+    unknownCategoryKeys: []
+  };
+}
+
+function normalizeImpactStatus(status: unknown): UnpublishImpactStatus {
+  if (status === "none" || status === "clear" || status === "unaffected") {
+    return "none";
+  }
+  if (status === "affected" || status === "impacted" || status === "warning") {
+    return "affected";
+  }
+  return "unknown";
+}
+
+function defaultImpactSummary(label: string, status: UnpublishImpactStatus): string {
+  if (status === "none") return `No impact expected for ${label.toLowerCase()}.`;
+  if (status === "affected") return `${label} is affected by unpublishing.`;
+  return "Impact is unknown. Review before confirming.";
+}
+
+function humanizeKey(key: string): string {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .trim();
+  if (words.length === 0) return "Unknown category";
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 export type SellerWebhookHealthResult =

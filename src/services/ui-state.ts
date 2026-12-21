@@ -1,4 +1,9 @@
 import { ApiClientError } from "@/services/api/client";
+import {
+  DEFAULT_EXPORT_COLUMNS,
+  EXPORT_TIMEZONES,
+  resolveExportColumns
+} from "@/services/payments";
 
 export type UiErrorState = {
   code: string;
@@ -144,6 +149,89 @@ export function hasMeaningfulDraftChanges(
   baseline: ComparableDraft | null | undefined
 ): boolean {
   return meaningfulDraftChanges(draft, baseline).length > 0;
+}
+
+export const TRANSACTION_EXPORT_PREFERENCES_KEY =
+  "lumenbazaar.frontend.transaction-export-preferences.v1";
+
+type StorageLike = Pick<Storage, "getItem" | "setItem">;
+
+export type TransactionExportPreferences = {
+  columns: string[];
+  timezone: string;
+};
+
+export const DEFAULT_TRANSACTION_EXPORT_PREFERENCES: TransactionExportPreferences = {
+  columns: [...DEFAULT_EXPORT_COLUMNS],
+  timezone: "UTC"
+};
+
+function normalizeTimezonePreference(timezone: unknown): string {
+  return typeof timezone === "string" && (EXPORT_TIMEZONES as readonly string[]).includes(timezone)
+    ? timezone
+    : "UTC";
+}
+
+/**
+ * Loads non-sensitive export display preferences from local storage.
+ * Only allowlisted column IDs and known timezones are accepted; anything else
+ * falls back to safe defaults.
+ */
+export function loadTransactionExportPreferences(
+  storage: StorageLike | undefined = browserStorage()
+): TransactionExportPreferences {
+  const raw = storage?.getItem(TRANSACTION_EXPORT_PREFERENCES_KEY);
+
+  if (raw === null || raw === undefined) {
+    return {
+      columns: [...DEFAULT_TRANSACTION_EXPORT_PREFERENCES.columns],
+      timezone: DEFAULT_TRANSACTION_EXPORT_PREFERENCES.timezone
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as { columns?: unknown; timezone?: unknown };
+    const columns = Array.isArray(parsed.columns)
+      ? resolveExportColumns(
+          parsed.columns.filter((item): item is string => typeof item === "string")
+        )
+      : [...DEFAULT_TRANSACTION_EXPORT_PREFERENCES.columns];
+
+    return {
+      columns,
+      timezone: normalizeTimezonePreference(parsed.timezone)
+    };
+  } catch {
+    return {
+      columns: [...DEFAULT_TRANSACTION_EXPORT_PREFERENCES.columns],
+      timezone: DEFAULT_TRANSACTION_EXPORT_PREFERENCES.timezone
+    };
+  }
+}
+
+/**
+ * Persists only display preferences: allowlisted export columns and timezone.
+ * Sensitive identifiers can never be stored or enabled.
+ */
+export function saveTransactionExportPreferences(
+  preferences: TransactionExportPreferences,
+  storage: StorageLike | undefined = browserStorage()
+): TransactionExportPreferences {
+  const sanitized: TransactionExportPreferences = {
+    columns: resolveExportColumns(preferences.columns),
+    timezone: normalizeTimezonePreference(preferences.timezone)
+  };
+
+  storage?.setItem(TRANSACTION_EXPORT_PREFERENCES_KEY, JSON.stringify(sanitized));
+  return sanitized;
+}
+
+function browserStorage(): StorageLike | undefined {
+  if (typeof window === "undefined") {
+    return undefined;
+  }
+
+  return window.localStorage;
 }
 
 function stableValue(value: unknown): string {

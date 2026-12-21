@@ -10,6 +10,46 @@ import {
 
 export const frontendSettingsStorageKey = "lumenbazaar.frontend.settings.v1";
 
+export const operatorRefreshIntervals = [0, 10, 30, 60, 300] as const;
+export type OperatorRefreshInterval = (typeof operatorRefreshIntervals)[number];
+
+export const operatorRefreshStorageKeys = {
+  dashboard: "lumenbazaar.frontend.operator.refresh.dashboard.v1",
+  health: "lumenbazaar.frontend.operator.refresh.health.v1",
+  conformance: "lumenbazaar.frontend.operator.refresh.conformance.v1"
+} as const;
+
+export type OperatorViewKey = keyof typeof operatorRefreshStorageKeys;
+
+export function loadOperatorRefreshInterval(
+  view: OperatorViewKey,
+  storage: StorageLike | undefined = browserStorage()
+): OperatorRefreshInterval {
+  const key = operatorRefreshStorageKeys[view];
+  const raw = storage?.getItem(key);
+  if (raw === null || raw === undefined) {
+    return 30;
+  }
+  const parsed = Number(raw);
+  if ((operatorRefreshIntervals as readonly number[]).includes(parsed)) {
+    return parsed as OperatorRefreshInterval;
+  }
+  return 30;
+}
+
+export function saveOperatorRefreshInterval(
+  view: OperatorViewKey,
+  interval: OperatorRefreshInterval,
+  storage: StorageLike | undefined = browserStorage()
+): OperatorRefreshInterval {
+  if (!(operatorRefreshIntervals as readonly number[]).includes(interval)) {
+    throw new Error("Invalid operator refresh interval");
+  }
+  const key = operatorRefreshStorageKeys[view];
+  storage?.setItem(key, String(interval));
+  return interval;
+}
+
 const walletPreferenceSchema = z.enum(["freighter", "manual", "none"]);
 
 /** Bounded display densities for discovery results. */
@@ -125,6 +165,37 @@ export function resetDiscoveryDensity(
 ): DiscoveryDensity {
   storage?.removeItem(discoveryDensityStorageKey);
   return "comfortable";
+}
+
+/**
+ * Browser-local telemetry preference. `null` means no explicit choice yet and
+ * the runtime config flag decides.
+ */
+export const telemetryPreferenceStorageKey = "lumenbazaar.frontend.telemetry.v1";
+export const telemetryPreferenceSchema = z.enum(["enabled", "disabled"]);
+export type TelemetryPreference = z.infer<typeof telemetryPreferenceSchema>;
+
+export function loadTelemetryPreference(
+  storage: StorageLike | undefined = browserStorage()
+): TelemetryPreference | null {
+  const raw = storage?.getItem(telemetryPreferenceStorageKey);
+  if (raw === null || raw === undefined) return null;
+  const parsed = telemetryPreferenceSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+export function saveTelemetryPreference(
+  preference: TelemetryPreference,
+  storage: StorageLike | undefined = browserStorage()
+): TelemetryPreference {
+  const parsed = telemetryPreferenceSchema.parse(preference);
+  storage?.setItem(telemetryPreferenceStorageKey, parsed);
+  return parsed;
+}
+
+export function resetTelemetryPreference(storage: StorageLike | undefined = browserStorage()) {
+  storage?.removeItem(telemetryPreferenceStorageKey);
+  return null;
 }
 
 /**

@@ -26,7 +26,9 @@ export const EVENT_ALLOWLIST: Record<TelemetryEventType, string[]> = {
   settlement_completed: ["duration_ms"],
   settlement_failed: ["errorCategory", "duration_ms"],
   ui_error_displayed: ["errorCategory", "source"],
-  app_initialized: ["telemetryEnabled", "consentStatus"]
+  app_initialized: ["telemetryEnabled", "consentStatus"],
+  route_transition_timing: ["routeId", "navigationType", "runtimeMode", "duration_ms"],
+  web_vital_reported: ["routeId", "runtimeMode", "metric", "value", "rating"]
 };
 
 /**
@@ -35,11 +37,35 @@ export const EVENT_ALLOWLIST: Record<TelemetryEventType, string[]> = {
 export const FIELD_BOUNDS = {
   // Integer bounds (milliseconds, counts, etc.)
   duration_ms: { min: 0, max: 300000 }, // 5 minutes max
-  
+  value: { integer: false, min: 0, max: 600000 }, // non-integer Web Vital values (CLS)
+
+  // Route telemetry enums
+  routeId: [
+    "home",
+    "explore",
+    "resources",
+    "resource_detail",
+    "seller",
+    "payments",
+    "receipts",
+    "playground",
+    "operators",
+    "operator_health",
+    "operator_conformance",
+    "settings",
+    "transactions",
+    "docs",
+    "unknown"
+  ],
+  navigationType: ["initial_load", "client_navigation"],
+  runtimeMode: ["demo", "local", "testnet", "mainnet"],
+  metric: ["CLS", "FCP", "INP", "LCP", "TTFB"],
+  rating: ["good", "needs-improvement", "poor"],
+
   // String bounds
   assetCode: { maxLength: 12, pattern: /^[A-Za-z0-9]*$/ }, // alphanumeric, max 12 chars
   source: { maxLength: 50, pattern: /^[A-Za-z0-9_]*$/ }, // alphanumeric + underscore, max 50 chars
-  
+
   // Enums
   status: ["initiated"],
   errorCode: [
@@ -70,7 +96,7 @@ export const FIELD_BOUNDS = {
  */
 export function validateFieldBound(fieldName: string, value: unknown): string | null {
   const bound = (FIELD_BOUNDS as Record<string, unknown>)[fieldName];
-  
+
   if (!bound) {
     // Field not in bounds definition, but may be allowed (this should not happen if EVENT_ALLOWLIST is correct)
     return null;
@@ -90,8 +116,13 @@ export function validateFieldBound(fieldName: string, value: unknown): string | 
 
     // Integer bounds
     if ("min" in boundsObj || "max" in boundsObj) {
-      if (typeof value !== "number" || !Number.isInteger(value)) {
-        return `Field "${fieldName}" must be an integer, got ${typeof value}`;
+      const integerOnly = boundsObj.integer !== false;
+      if (
+        typeof value !== "number" ||
+        !Number.isFinite(value) ||
+        (integerOnly && !Number.isInteger(value))
+      ) {
+        return `Field "${fieldName}" must be a ${integerOnly ? "integer" : "finite number"}, got ${typeof value}`;
       }
       if ("min" in boundsObj && value < (boundsObj.min as number)) {
         return `Field "${fieldName}" value ${value} is below minimum ${boundsObj.min}`;

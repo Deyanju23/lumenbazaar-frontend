@@ -540,3 +540,30 @@ function JsonBlock({ value }: { value: unknown }) {
     </pre>
   );
 }
+
+function EditableJsonBlock({ schema }: { schema: JsonObject }) {
+  const generated = useMemo(() => generateSchemaExample(schema), [schema]);
+  const [text, setText] = useState(() => prettyJson(generated));
+  const [error, setError] = useState<string | null>(null);
+
+  return (
+    <div className="mt-1 space-y-1">
+      {error && <p className="text-xs text-red-600">{error}</p>}
+      <textarea
+        className="max-h-80 w-full rounded-md border border-slate-300 bg-slate-950 p-3 font-mono text-xs leading-5 text-slate-100"
+        onChange={(e) => {
+          const val = e.target.value;
+          setText(val);
+          try {
+            JSON.parse(val);
+            setError(null);
+          } catch (err: any) {
+            setError(err.message);
+          }
+        }}
+        rows={6}
+        value={text}
+      />
+    </div>
+  );
+}

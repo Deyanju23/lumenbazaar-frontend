@@ -3,7 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Copy, Eye, History, Pencil, RotateCcw } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -15,6 +15,10 @@ import { isDemoMode, loadRuntimeConfig } from "@/config/runtime";
 import type { Resource, ResourceStatus } from "@/services/api/schemas";
 import { queryKeys } from "@/services/api/query";
 import { formatPaymentAmount, loadSellerResourceSnapshot, shortHash } from "@/services/payments";
+import {
+  loadResourceUnpublishImpact,
+  type ResourceUnpublishImpactSummary
+} from "@/services/seller-dashboard";
 import {
   ResourceLifecycleError,
   resourceLifecycleCoordinator,
@@ -43,6 +47,15 @@ type LifecycleDialog = {
   action: ResourceLifecycleAction;
   resource: Resource;
 };
+
+type ImpactPreviewState =
+  | { state: "loading" }
+  | {
+      state: "available";
+      previewedUpdatedAt: string;
+      summary: ResourceUnpublishImpactSummary;
+    }
+  | { state: "unavailable" };
 
 export function SellerResourceList({ sellerId = "seller_atlas_weather" }: { sellerId?: string }) {
   const mode = loadRuntimeConfig().environment;
@@ -93,18 +106,43 @@ export function SellerResourceList({ sellerId = "seller_atlas_weather" }: { sell
     );
   }
 
+  function loadImpactPreview(resource: Resource) {
+    const requestId = impactRequestRef.current + 1;
+    impactRequestRef.current = requestId;
+    setImpact({ state: "loading" });
+
+    void loadResourceUnpublishImpact(resource.id, { mode, resource }).then((result) => {
+      if (impactRequestRef.current !== requestId) return;
+      if (result.status === "available") {
+        setImpact({
+          previewedUpdatedAt: resource.updatedAt,
+          state: "available",
+          summary: result.summary
+        });
+      } else {
+        setImpact({ state: "unavailable" });
+      }
+    });
+  }
+
   function openDialog(action: ResourceLifecycleAction, resource: Resource) {
     setDialog({ action, resource });
     setReason("");
     setConfirmed(false);
     setError(null);
     setNotice(null);
+    setImpact(null);
+    if (action === "disable") {
+      loadImpactPreview(resource);
+    }
   }
 
   function closeDialog() {
     if (pendingId !== null) return;
+    impactRequestRef.current += 1;
     setDialog(null);
     setError(null);
+    setImpact(null);
   }
 
   function openRollbackDialog(resource: Resource) {
@@ -222,6 +260,20 @@ export function SellerResourceList({ sellerId = "seller_atlas_weather" }: { sell
       setPendingId(null);
     }
   }
+
+  const liveDialogResource =
+    dialog === null ? undefined : resources.find((item) => item.id === dialog.resource.id);
+  const currentDialogResource = liveDialogResource ?? dialog?.resource;
+  const previewStale =
+    impact !== null &&
+    impact.state === "available" &&
+    currentDialogResource !== undefined &&
+    (impact.previewedUpdatedAt !== currentDialogResource.updatedAt ||
+      (impact.summary.resourceUpdatedAt !== null &&
+        impact.summary.resourceUpdatedAt !== currentDialogResource.updatedAt));
+  const disableBlockedByPreview =
+    dialog?.action === "disable" &&
+    (impact === null || impact.state !== "available" || previewStale);
 
   return (
     <>
@@ -358,6 +410,76 @@ export function SellerResourceList({ sellerId = "seller_atlas_weather" }: { sell
                     Buyers will no longer discover this resource. Already issued payment
                     authorizations are not revoked by this change.
                   </p>
+                  <section
+                    aria-labelledby="unpublish-impact-heading"
+                    className="space-y-3 rounded-md border border-slate-200 bg-slate-50 p-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3
+                        className="text-sm font-semibold text-slate-900"
+                        id="unpublish-impact-heading"
+                      >
+                        Unpublish impact preview
+                      </h3>
+                      <Button
+                        disabled={pendingId !== null || impact?.state === "loading"}
+                        onClick={() => {
+                          if (currentDialogResource !== undefined) {
+                            loadImpactPreview(currentDialogResource);
+                          }
+                        }}
+                        type="button"
+                        variant="secondary"
+                      >
+                        Refresh preview
+                      </Button>
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      Read-only preview. Nothing changes until you confirm this action.
+                    </p>
+                    {impact === null || impact.state === "loading" ? (
+                      <p className="text-sm text-slate-700" role="status">
+                        Loading impact preview...
+                      </p>
+                    ) : null}
+                    {impact !== null && impact.state === "unavailable" ? (
+                      <div
+                        className="rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-800"
+                        role="alert"
+                      >
+                        Impact preview is unavailable. Confirmation is disabled until the preview
+                        loads from the backend.
+                      </div>
+                    ) : null}
+                    {impact !== null && impact.state === "available" ? (
+                      <>
+                        {previewStale ? (
+                          <div
+                            className="rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900"
+                            role="alert"
+                          >
+                            This preview is stale because the resource changed. Refresh the preview
+                            before confirming.
+                          </div>
+                        ) : null}
+                        <dl className="space-y-2">
+                          {impact.summary.categories.map((category) => (
+                            <div key={category.key}>
+                              <dt className="text-sm font-medium text-slate-900">
+                                {category.label}{" "}
+                                <Badge tone={impactStatusTone(category.status)}>
+                                  {impactStatusLabel(category.status)}
+                                </Badge>
+                              </dt>
+                              <dd className="mt-1 text-xs leading-5 text-slate-600">
+                                {category.summary}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </>
+                    ) : null}
+                  </section>
                   <label className="block space-y-1">
                     <span className="text-sm font-medium text-slate-700">Reason</span>
                     <textarea
@@ -410,6 +532,7 @@ export function SellerResourceList({ sellerId = "seller_atlas_weather" }: { sell
                   disabled={
                     pendingId !== null ||
                     !confirmed ||
+                    disableBlockedByPreview ||
                     (dialog.action === "disable" && reason.trim().length === 0)
                   }
                   onClick={() => void submitMutation()}
@@ -697,6 +820,18 @@ function ResourceRow({
       </td>
     </tr>
   );
+}
+
+function impactStatusLabel(status: "none" | "affected" | "unknown") {
+  if (status === "none") return "No impact";
+  if (status === "affected") return "Affected";
+  return "Unknown";
+}
+
+function impactStatusTone(status: "none" | "affected" | "unknown") {
+  if (status === "none") return "success" as const;
+  if (status === "affected") return "warning" as const;
+  return "neutral" as const;
 }
 
 function statusTone(status: ResourceStatus) {
