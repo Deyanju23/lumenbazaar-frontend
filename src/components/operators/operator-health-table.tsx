@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCcw, ShieldCheck } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -15,6 +15,8 @@ import { queryKeys } from "@/services/api/query";
 import { loadOperatorSnapshot, statusTone, type OperatorHealthRow } from "@/services/operators";
 import { normalizeUiError } from "@/services/ui-state";
 import { getVisibleColumns } from "@/services/column-preferences";
+
+import { DependencyLatencyPanel } from "./dependency-latency-panel";
 
 export function OperatorHealthPage() {
   const {
@@ -81,6 +83,7 @@ export function OperatorHealthPage() {
         </div>
 
         <OperatorHealthTable rows={snapshot.healthRows} />
+        <DependencyLatencyPanel rows={snapshot.latencyRows ?? []} />
       </div>
     </>
   );
@@ -98,7 +101,10 @@ const requiredOperatorColumns = ["service", "status"];
 
 export function OperatorHealthTable({ rows }: { rows: OperatorHealthRow[] }) {
   const [visibleColumns, setVisibleColumns] = useState(
-    getVisibleColumns("operator-health-table", operatorTableColumns.map((c) => c.id))
+    getVisibleColumns(
+      "operator-health-table",
+      operatorTableColumns.map((c) => c.id)
+    )
   );
 
   const handleColumnsChange = (newVisibleColumns: string[]) => {

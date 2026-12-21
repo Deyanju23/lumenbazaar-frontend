@@ -13,10 +13,13 @@ import {
   frontendSettingsSchema,
   loadDiscoveryDensity,
   loadFrontendSettings,
+  loadTelemetryPreference,
   resetDiscoveryDensity,
   resetFrontendSettings,
   saveDiscoveryDensity,
   saveFrontendSettings,
+  saveTelemetryPreference,
+  resetTelemetryPreference,
   type FrontendSettings
 } from "./settings";
 
@@ -485,6 +488,28 @@ describe("Frontend Settings", () => {
 
       expect(resetDiscoveryDensity(mockStorage)).toBe("comfortable");
       expect(loadDiscoveryDensity(mockStorage)).toBe("comfortable");
+    });
+  });
+
+  describe("Telemetry preference", () => {
+    it("defaults to no explicit preference", () => {
+      expect(loadTelemetryPreference(mockStorage)).toBeNull();
+    });
+
+    it("persists opt-out and opt-in preferences", () => {
+      expect(saveTelemetryPreference("disabled", mockStorage)).toBe("disabled");
+      expect(loadTelemetryPreference(mockStorage)).toBe("disabled");
+
+      saveTelemetryPreference("enabled", mockStorage);
+      expect(loadTelemetryPreference(mockStorage)).toBe("enabled");
+
+      expect(resetTelemetryPreference(mockStorage)).toBeNull();
+      expect(loadTelemetryPreference(mockStorage)).toBeNull();
+    });
+
+    it("ignores malformed stored values", () => {
+      mockStorage.setItem("lumenbazaar.frontend.telemetry.v1", "maybe");
+      expect(loadTelemetryPreference(mockStorage)).toBeNull();
     });
   });
 

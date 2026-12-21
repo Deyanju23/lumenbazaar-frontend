@@ -168,6 +168,37 @@ export function resetDiscoveryDensity(
 }
 
 /**
+ * Browser-local telemetry preference. `null` means no explicit choice yet and
+ * the runtime config flag decides.
+ */
+export const telemetryPreferenceStorageKey = "lumenbazaar.frontend.telemetry.v1";
+export const telemetryPreferenceSchema = z.enum(["enabled", "disabled"]);
+export type TelemetryPreference = z.infer<typeof telemetryPreferenceSchema>;
+
+export function loadTelemetryPreference(
+  storage: StorageLike | undefined = browserStorage()
+): TelemetryPreference | null {
+  const raw = storage?.getItem(telemetryPreferenceStorageKey);
+  if (raw === null || raw === undefined) return null;
+  const parsed = telemetryPreferenceSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+export function saveTelemetryPreference(
+  preference: TelemetryPreference,
+  storage: StorageLike | undefined = browserStorage()
+): TelemetryPreference {
+  const parsed = telemetryPreferenceSchema.parse(preference);
+  storage?.setItem(telemetryPreferenceStorageKey, parsed);
+  return parsed;
+}
+
+export function resetTelemetryPreference(storage: StorageLike | undefined = browserStorage()) {
+  storage?.removeItem(telemetryPreferenceStorageKey);
+  return null;
+}
+
+/**
  * Browser-local keys removed by Settings > "Clear local data": frontend
  * preferences, the discovery density preference, and saved discovery searches.
  *

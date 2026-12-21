@@ -85,6 +85,7 @@ export type ErrorCode = z.infer<typeof errorCodeSchema>;
 
 export const healthSchema = z.object({
   app: z.string(),
+  latencyMs: z.number().int().nonnegative().optional(),
   ok: z.boolean(),
   service: z.string()
 });
@@ -122,6 +123,7 @@ export type CapabilityDocument = z.infer<typeof capabilityDocumentSchema>;
 
 export const readinessCheckSchema = z.object({
   detail: z.string().optional(),
+  latencyMs: z.number().int().nonnegative().optional(),
   status: z.enum(["ready", "unavailable", "not_required"])
 });
 

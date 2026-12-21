@@ -1,16 +1,25 @@
 "use client";
 
 import { CheckCircle2, ChevronDown, ChevronRight, Clipboard, TriangleAlert } from "lucide-react";
-import { useState, useMemo, Component, type ReactNode } from "react";
-import { SCHEMA_VIRTUALIZATION_THRESHOLD, flattenSchemaForVirtualization, sanitizeSchemaError } from "./schema-utils";
-import { ErrorState } from "@/components/ui/surfaces";
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import {
+  SCHEMA_VIRTUALIZATION_THRESHOLD,
+  buildExampleFromSchema,
+  flattenSchemaForVirtualization,
+  parseSchemaFieldFragment,
+  prettyJson,
+  resolveSchemaFieldLink,
+  schemaFieldFragment,
+  validateResourceSchemas,
+  type FlattenedSchemaRow,
+  type SchemaSection
+} from "./schema-utils";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import type { JsonObject } from "@/services/api/schemas";
-
-import { buildExampleFromSchema, prettyJson, validateResourceSchemas } from "./schema-utils";
 
 type ResourceSchemaViewerProps = {
   inputSchema: JsonObject;
@@ -98,19 +107,19 @@ export function ResourceSchemaViewer({ inputSchema, outputSchema }: ResourceSche
           <SchemaErrorBoundary panelName="Input schema">
           <SchemaPanel
             copied={copied === "input"}
-            example={inputExample}
             label="Input schema"
             onCopy={() => void copy("input", inputExample)}
             schema={inputSchema}
+            section="input"
           />
           </SchemaErrorBoundary>
           <SchemaErrorBoundary panelName="Output schema">
           <SchemaPanel
             copied={copied === "output"}
-            example={outputExample}
             label="Output schema"
             onCopy={() => void copy("output", outputExample)}
             schema={outputSchema}
+            section="output"
           />
           </SchemaErrorBoundary>
         </div>
@@ -121,29 +130,75 @@ export function ResourceSchemaViewer({ inputSchema, outputSchema }: ResourceSche
 
 function SchemaPanel({
   copied,
-  example,
   label,
   onCopy,
-  schema
+  schema,
+  section
 }: {
   copied: boolean;
-  example: JsonObject;
   label: string;
   onCopy: () => void;
   schema: JsonObject;
+  section: SchemaSection;
 }) {
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState("");
-  const [editablePayload, setEditablePayload] = useState(() => prettyJson(example));
-  const [isEditing, setIsEditing] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
+  const [activePointer, setActivePointer] = useState<string | null>(null);
+  const [pendingPointer, setPendingPointer] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState<string | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
 
   const isLarge = useMemo(() => {
     if (!schema.properties || typeof schema.properties !== "object") return false;
     return Object.keys(schema.properties).length > SCHEMA_VIRTUALIZATION_THRESHOLD;
   }, [schema]);
 
-  const flattened = useMemo(() => flattenSchemaForVirtualization(schema, expandedPaths, searchQuery), [schema, expandedPaths, searchQuery]);
+  const flattened = useMemo(
+    () => flattenSchemaForVirtualization(schema, expandedPaths, searchQuery),
+    [schema, expandedPaths, searchQuery]
+  );
+
+  useEffect(() => {
+    function applyHash() {
+      if (typeof window === "undefined") return;
+      const parsed = parseSchemaFieldFragment(window.location.hash);
+      if (parsed === null) return;
+      if (parsed.section !== section) return;
+
+      const resolved = resolveSchemaFieldLink(schema, parsed.pointer);
+      if (resolved === null) {
+        setActivePointer(null);
+        setPendingPointer(null);
+        return;
+      }
+
+      setExpandedPaths((previous) => {
+        const next = new Set(previous);
+        for (const path of resolved.expansionPaths) next.add(path);
+        return next;
+      });
+      setActivePointer(resolved.pointer);
+      setPendingPointer(resolved.pointer);
+    }
+
+    applyHash();
+    window.addEventListener("hashchange", applyHash);
+    return () => window.removeEventListener("hashchange", applyHash);
+  }, [schema, section]);
+
+  useEffect(() => {
+    if (pendingPointer === null || sectionRef.current === null) return;
+    const nodes = Array.from(
+      sectionRef.current.querySelectorAll<HTMLElement>("[data-schema-pointer]")
+    );
+    const target = nodes.find((node) => node.dataset.schemaPointer === pendingPointer);
+    if (target === undefined) return;
+    if (typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ block: "center" });
+    }
+    target.focus({ preventScroll: true });
+    setPendingPointer(null);
+  }, [pendingPointer, flattened]);
 
   function togglePath(path: string) {
     const next = new Set(expandedPaths);
@@ -152,8 +207,19 @@ function SchemaPanel({
     setExpandedPaths(next);
   }
 
+  async function copyFieldLink(pointer: string) {
+    const fragment = schemaFieldFragment(section, pointer);
+    const href = `${window.location.origin}${window.location.pathname}${window.location.search}${fragment}`;
+    await navigator.clipboard.writeText(href);
+    setCopiedLink(pointer);
+  }
+
   return (
-    <section className="rounded-md border border-slate-200 bg-slate-950 text-white">
+    <section
+      className="rounded-md border border-slate-200 bg-slate-950 text-white"
+      data-schema-section={section}
+      ref={sectionRef}
+    >
       <div className="flex items-center justify-between gap-3 border-b border-slate-700 px-4 py-3">
         <h3 className="text-sm font-semibold">{label}</h3>
         <Button
@@ -167,83 +233,103 @@ function SchemaPanel({
           {copied ? "Copied" : "Copy example"}
         </Button>
       </div>
-      <div className="border-b border-slate-800 px-4 py-2 flex items-center justify-between">
-        <span className="text-xs text-slate-400">Payload Example Generator</span>
-        <button
-          className="text-xs text-teal-400 hover:underline"
-          onClick={() => setIsEditing(!isEditing)}
-          type="button"
-        >
-          {isEditing ? "View Tree / Schema" : "Edit Payload Locally"}
-        </button>
-      </div>
-      {isEditing ? (
-        <div className="p-4">
-          {editError && <p className="mb-2 text-xs text-red-400">{editError}</p>}
-          <textarea
-            aria-label={`Edit ${label} payload`}
-            className="min-h-48 w-full rounded border border-slate-700 bg-slate-900 p-3 font-mono text-xs text-white"
-            onChange={(e) => {
-              const val = e.target.value;
-              setEditablePayload(val);
-              try {
-                JSON.parse(val);
-                setEditError(null);
-              } catch (err: any) {
-                setEditError(err.message);
-              }
-            }}
-            value={editablePayload}
-          />
-        </div>
-      ) : isLarge ? (
-        <div className="max-h-96 overflow-y-auto p-4">
+      {isLarge ? (
+        <div className="px-4 pt-3">
           <input
-            className="mb-2 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+            aria-label={`Search ${label} fields`}
+            className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search fields..."
             type="search"
             value={searchQuery}
           />
-          <div role="tree">
-            {flattened.map((row) => (
-              <div
-                aria-level={row.depth + 1}
-                className="flex items-center gap-1 font-mono text-xs"
-                key={row.path}
-                role="treeitem"
-                style={{ paddingLeft: `${row.depth * 16}px` }}
-              >
-                {row.type === "object" ? (
-                  <button
-                    aria-expanded={expandedPaths.has(row.path)}
-                    className="p-0.5"
-                    onClick={() => togglePath(row.path)}
-                    type="button"
-                  >
-                    {expandedPaths.has(row.path) ? (
-                      <ChevronDown className="h-3 w-3" />
-                    ) : (
-                      <ChevronRight className="h-3 w-3" />
-                    )}
-                  </button>
-                ) : (
-                  <span className="w-4" />
-                )}
-                <span className="text-teal-400">{row.key}</span>
-                <span className="text-slate-500">: {row.type}</span>
-              </div>
-            ))}
-          </div>
         </div>
-      ) : (
-      <div className="grid gap-0 lg:grid-cols-2">
-        <pre className="max-h-96 overflow-auto border-b border-slate-800 p-4 text-xs leading-5 lg:border-b-0 lg:border-r">
-          {prettyJson(schema)}
-        </pre>
-        <pre className="max-h-96 overflow-auto p-4 text-xs leading-5">{prettyJson(example)}</pre>
+      ) : null}
+      <div className="max-h-96 overflow-y-auto p-4">
+        <div role="tree">
+          {flattened.map((row) => (
+            <SchemaRow
+              active={activePointer === row.pointer}
+              copied={copiedLink === row.pointer}
+              expanded={expandedPaths.has(row.path)}
+              key={`${row.pointer}:${row.path}`}
+              onCopyLink={() => void copyFieldLink(row.pointer)}
+              onToggle={() => togglePath(row.path)}
+              row={row}
+              section={section}
+            />
+          ))}
+        </div>
       </div>
-      )}
     </section>
+  );
+}
+
+function SchemaRow({
+  active,
+  copied,
+  expanded,
+  onCopyLink,
+  onToggle,
+  row,
+  section
+}: {
+  active: boolean;
+  copied: boolean;
+  expanded: boolean;
+  onCopyLink: () => void;
+  onToggle: () => void;
+  row: FlattenedSchemaRow;
+  section: SchemaSection;
+}) {
+  const expandable = row.type === "object" || row.type === "union";
+
+  return (
+    <div
+      aria-level={row.depth + 1}
+      aria-selected={active}
+      className={`flex scroll-mt-24 flex-wrap items-center gap-1 rounded px-1 py-0.5 font-mono text-xs outline-none focus:ring-2 focus:ring-teal-400 ${
+        active ? "bg-slate-800 ring-2 ring-teal-400" : ""
+      }`}
+      data-schema-pointer={row.pointer}
+      id={`schema-${section}-${row.pointer.replace(/[^a-zA-Z0-9_-]/g, "_")}`}
+      role="treeitem"
+      style={{ paddingLeft: `${row.depth * 16}px` }}
+      tabIndex={-1}
+    >
+      {expandable && row.branch === undefined ? (
+        <button
+          aria-expanded={expanded}
+          aria-label={`${expanded ? "Collapse" : "Expand"} ${row.key}`}
+          className="p-0.5"
+          onClick={onToggle}
+          type="button"
+        >
+          {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+        </button>
+      ) : (
+        <span className="w-4" />
+      )}
+      <span className={row.branch ? "text-amber-300" : "text-teal-400"}>{row.key}</span>
+      {row.required ? (
+        <span aria-label="Required" className="text-rose-300" title="Required">
+          *
+        </span>
+      ) : null}
+      <span className="text-slate-500">: {row.type}</span>
+      {row.branch ? <span className="text-amber-300">({row.branch})</span> : null}
+      {row.discriminator ? <span className="text-sky-300">[{row.discriminator}]</span> : null}
+      {row.bounded ? <span className="text-amber-300">[bounded]</span> : null}
+      <button
+        aria-label={`Copy link to ${row.key}`}
+        className="ml-auto rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+        onClick={onCopyLink}
+        title="Copy link"
+        type="button"
+      >
+        <Clipboard aria-hidden="true" className="h-3 w-3" />
+        {copied ? <span className="sr-only">Copied</span> : null}
+      </button>
+    </div>
   );
 }
