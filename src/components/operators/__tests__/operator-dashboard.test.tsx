@@ -8,7 +8,7 @@ vi.mock("@/services/operators", async () => {
   return {
     ...actual,
     loadOperatorSnapshot: vi.fn()
-  });
+  };
 });
 
 describe("OperatorDashboard Capabilities Panel", () => {

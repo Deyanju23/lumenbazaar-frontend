@@ -85,6 +85,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 })}
               </div>
             </nav>
+            <p className="text-xs text-slate-500">
+              Press Ctrl+K (or Command+K) to open the command palette for primary navigation.
+              Shortcuts do not fire while typing in form fields.
+            </p>
           </div>
         </header>
         <NetworkStatusBanner />

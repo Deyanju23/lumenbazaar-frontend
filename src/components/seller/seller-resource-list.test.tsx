@@ -5,9 +5,11 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { demoResources } from "@/fixtures/lumenbazaar";
+import { MotionProvider } from "@/hooks/motion-context";
 import type { Resource } from "@/services/api/schemas";
 
 import { SellerResourceList } from "./seller-resource-list";
+import { SellerSessionProvider } from "./seller-session-provider";
 
 const mocks = vi.hoisted(() => ({
   disable: vi.fn(),
@@ -47,6 +49,7 @@ const inactive = { ...active, status: "inactive" as const };
 
 describe("SellerResourceList lifecycle actions", () => {
   beforeEach(() => {
+    installMatchMedia();
     mocks.disable.mockReset();
     mocks.restore.mockReset();
     mocks.loadSnapshot.mockReset();
@@ -139,6 +142,19 @@ describe("SellerResourceList lifecycle actions", () => {
   });
 });
 
+function installMatchMedia() {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      addEventListener: vi.fn(),
+      matches: false,
+      media: query,
+      removeEventListener: vi.fn()
+    })),
+    writable: true
+  });
+}
+
 function renderList() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } }
@@ -146,7 +162,11 @@ function renderList() {
 
   return render(<SellerResourceList sellerId="seller_atlas_weather" />, {
     wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <MotionProvider>
+        <SellerSessionProvider>
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        </SellerSessionProvider>
+      </MotionProvider>
     )
   });
 }
