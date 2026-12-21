@@ -17,6 +17,7 @@ import type {
   Seller
 } from "@/services/api/schemas";
 import type { RuntimeEnvironment } from "@/config/runtime";
+import { sha256Hex } from "@/lib/checksum";
 import { currentRuntimeMode, requireDemoMode } from "@/services/runtime-mode";
 
 export type PaymentActivityStatus = DemoPaymentAttempt["status"] | DemoSettlement["status"];
@@ -112,6 +113,227 @@ export type ReceiptExportRecord = {
   settlement_id: string | null;
   ledger: number | null;
 };
+
+export type ReceiptExportColumnId = keyof ReceiptExportRecord;
+
+export type ReceiptExportColumnOption = {
+  id: ReceiptExportColumnId;
+  label: string;
+  required?: boolean;
+};
+
+export const RECEIPT_EXPORT_COLUMNS: readonly ReceiptExportColumnOption[] = [
+  { id: "attempt_id", label: "Attempt ID", required: true },
+  { id: "attempt_created_at", label: "Attempt created" },
+  { id: "network", label: "Network" },
+  { id: "asset_code", label: "Asset" },
+  { id: "amount", label: "Amount", required: true },
+  { id: "status", label: "Status", required: true },
+  { id: "seller_id", label: "Seller ID" },
+  { id: "resource_id", label: "Resource ID" },
+  { id: "failure_code", label: "Failure code" },
+  { id: "failure_reason", label: "Failure reason" },
+  { id: "receipt_id", label: "Receipt ID" },
+  { id: "receipt_status", label: "Receipt status" },
+  { id: "transaction_hash", label: "Transaction hash" },
+  { id: "correlation_id", label: "Correlation ID" },
+  { id: "receipt_created_at", label: "Receipt created" },
+  { id: "settlement_id", label: "Settlement ID" },
+  { id: "ledger", label: "Ledger" }
+];
+
+export const REQUIRED_EXPORT_COLUMN_IDS: readonly ReceiptExportColumnId[] = [
+  "attempt_id",
+  "amount",
+  "status"
+];
+
+export const DEFAULT_EXPORT_COLUMNS: readonly ReceiptExportColumnId[] = RECEIPT_EXPORT_COLUMNS.map(
+  (column) => column.id
+);
+
+/**
+ * Fields that are deliberately excluded from every export. They are listed in
+ * the UI as disabled options so users can see what is never included.
+ */
+export const SENSITIVE_EXPORT_FIELDS = [
+  { id: "payment_hash", label: "Payment hash" },
+  { id: "pay_to", label: "Pay-to address" },
+  { id: "signature", label: "Signature" },
+  { id: "authorization", label: "Authorization header" },
+  { id: "wallet_address", label: "Wallet address" },
+  { id: "secret", label: "Secret" }
+] as const;
+
+export const EXPORT_TIMEZONES = [
+  "UTC",
+  "America/New_York",
+  "Europe/London",
+  "Asia/Lagos",
+  "Asia/Tokyo"
+] as const;
+
+export type ExportTimezone = (typeof EXPORT_TIMEZONES)[number];
+
+export type ReceiptExportOptions = {
+  columns?: readonly string[];
+  exportTimestamp?: string;
+  timezone?: string;
+};
+
+/**
+ * Resolves a requested column selection against the allowlist. Required
+ * columns are always kept, sensitive fields are always rejected, and output
+ * order always matches RECEIPT_EXPORT_COLUMNS.
+ */
+export function resolveExportColumns(selected?: readonly string[]): ReceiptExportColumnId[] {
+  if (selected === undefined) {
+    return [...DEFAULT_EXPORT_COLUMNS];
+  }
+
+  const allowlist = new Set<string>(DEFAULT_EXPORT_COLUMNS);
+  const requested = new Set(selected.filter((id) => allowlist.has(id)));
+
+  if (requested.size === 0) {
+    return [...DEFAULT_EXPORT_COLUMNS];
+  }
+
+  const required = new Set<string>(REQUIRED_EXPORT_COLUMN_IDS);
+  return RECEIPT_EXPORT_COLUMNS.filter(
+    (column) => required.has(column.id) || requested.has(column.id)
+  ).map((column) => column.id);
+}
+
+export function normalizeExportTimezone(timezone: string = "UTC"): string {
+  const candidate = timezone.trim().length > 0 ? timezone : "UTC";
+
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: candidate }).format(new Date(0));
+    return candidate;
+  } catch {
+    throw new Error(`Unsupported export timezone: ${candidate}`);
+  }
+}
+
+export function formatExportTimestamp(
+  value: string | null | undefined,
+  timezone?: string
+): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+
+  if (timezone === undefined) {
+    return value;
+  }
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+
+  const resolvedTimezone = normalizeExportTimezone(timezone);
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    day: "2-digit",
+    hour: "2-digit",
+    hourCycle: "h23",
+    minute: "2-digit",
+    month: "2-digit",
+    second: "2-digit",
+    timeZone: resolvedTimezone,
+    year: "numeric"
+  }).formatToParts(date);
+
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((entry) => entry.type === type)?.value ?? "00";
+
+  return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}:${part("second")} (${resolvedTimezone})`;
+}
+
+export type TransactionExportPreview = {
+  columns: Array<{ id: ReceiptExportColumnId; label: string }>;
+  redactionSummary: string;
+  rowCount: number;
+  timestampExample: string;
+  timestampField: "attempt_created_at";
+  timezone: string;
+};
+
+export function buildTransactionExportPreview({
+  activities,
+  columns,
+  timezone = "UTC"
+}: {
+  activities: readonly PaymentActivity[];
+  columns?: readonly string[];
+  timezone?: string;
+}): TransactionExportPreview {
+  const resolvedColumns = resolveExportColumns(columns);
+  const resolvedTimezone = normalizeExportTimezone(timezone);
+  const sample = activities[0]?.attempt.createdAt;
+  const formattedSample = sample
+    ? formatExportTimestamp(sample, resolvedTimezone)
+    : "No rows available";
+
+  return {
+    columns: resolvedColumns.map((id) => ({
+      id,
+      label: RECEIPT_EXPORT_COLUMNS.find((column) => column.id === id)?.label ?? id
+    })),
+    redactionSummary: `Always excluded or redacted: ${SENSITIVE_EXPORT_FIELDS.map((field) => field.label).join(", ")}.`,
+    rowCount: activities.length,
+    timestampField: "attempt_created_at",
+    timestampExample: formattedSample ?? "No rows available",
+    timezone: resolvedTimezone
+  };
+}
+
+export const EXPORT_CHECKSUM_ALGORITHM = "SHA-256" as const;
+
+export type ExportChecksum = {
+  algorithm: typeof EXPORT_CHECKSUM_ALGORITHM;
+  digest: string;
+};
+
+export function computeExportChecksum(content: string): ExportChecksum {
+  return {
+    algorithm: EXPORT_CHECKSUM_ALGORITHM,
+    digest: sha256Hex(content)
+  };
+}
+
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      .join(",")}}`;
+  }
+
+  return JSON.stringify(value) ?? "null";
+}
+
+/**
+ * Deterministic canonical bytes of the sanitized export records. The value is
+ * independent of volatile metadata such as export time and object key order.
+ */
+export function canonicalReceiptExportBytes(
+  activities: readonly PaymentActivity[],
+  options: { columns?: readonly string[]; timezone?: string } = {}
+): string {
+  const columns = resolveExportColumns(options.columns);
+  const timezone = normalizeExportTimezone(options.timezone ?? "UTC");
+  const records = activities.map((activity) =>
+    toExportRecord(sanitizeReceiptForExport(activity), columns, timezone)
+  );
+
+  return canonicalJson(records);
+}
 
 /**
  * Metadata included with every settlement evidence export.
@@ -344,9 +566,7 @@ export function confirmedReceiptLedger(
 
   const ledger = receipt.ledger;
 
-  return typeof ledger === "number" && Number.isInteger(ledger) && ledger > 0
-    ? ledger
-    : undefined;
+  return typeof ledger === "number" && Number.isInteger(ledger) && ledger > 0 ? ledger : undefined;
 }
 
 export function formatPaymentAmount(amount: string, assetCode: string) {
@@ -388,6 +608,29 @@ export class PaymentAnnouncementManager {
 }
 
 export const paymentAnnouncementManager = new PaymentAnnouncementManager();
+
+function toExportRecord(
+  record: ReceiptExportRecord,
+  columns: readonly ReceiptExportColumnId[],
+  timezone?: string
+): Partial<ReceiptExportRecord> {
+  const selected: Partial<ReceiptExportRecord> = {};
+
+  for (const column of columns) {
+    const value = record[column];
+    if (
+      (column === "attempt_created_at" || column === "receipt_created_at") &&
+      typeof value === "string" &&
+      timezone !== undefined
+    ) {
+      selected[column] = formatExportTimestamp(value, timezone) ?? value;
+    } else {
+      (selected as Record<string, unknown>)[column] = value;
+    }
+  }
+
+  return selected;
+}
 
 export function shortHash(value: string | null | undefined) {
   if (value === undefined || value === null || value.length <= 16) {
@@ -486,12 +729,18 @@ function escapeCSVValue(value: string | number | boolean | null): string {
 export function exportToJSON(
   activities: PaymentActivity[],
   filters: PaymentActivityFilters = {},
-  evidenceSource: "live" | "demo" = "demo"
+  evidenceSource: "live" | "demo" = "demo",
+  options: ReceiptExportOptions = {}
 ): string {
-  const sanitized = activities.map(sanitizeReceiptForExport);
+  const columns = resolveExportColumns(options.columns);
+  const timezone =
+    options.timezone === undefined ? undefined : normalizeExportTimezone(options.timezone);
+  const sanitized = activities.map((activity) =>
+    toExportRecord(sanitizeReceiptForExport(activity), columns, timezone)
+  );
 
   const metadata: ExportMetadata = {
-    exportTimestamp: new Date().toISOString(),
+    exportTimestamp: options.exportTimestamp ?? new Date().toISOString(),
     evidenceSource,
     activeFilters: filters,
     pageInfo: {
@@ -520,12 +769,18 @@ export function exportToJSON(
 export function exportToCSV(
   activities: PaymentActivity[],
   filters: PaymentActivityFilters = {},
-  evidenceSource: "live" | "demo" = "demo"
+  evidenceSource: "live" | "demo" = "demo",
+  options: ReceiptExportOptions = {}
 ): string {
-  const sanitized = activities.map(sanitizeReceiptForExport);
+  const columns = resolveExportColumns(options.columns);
+  const timezone =
+    options.timezone === undefined ? undefined : normalizeExportTimezone(options.timezone);
+  const sanitized = activities.map((activity) =>
+    toExportRecord(sanitizeReceiptForExport(activity), columns, timezone)
+  );
 
   const metadata: ExportMetadata = {
-    exportTimestamp: new Date().toISOString(),
+    exportTimestamp: options.exportTimestamp ?? new Date().toISOString(),
     evidenceSource,
     activeFilters: filters,
     pageInfo: {
@@ -555,26 +810,8 @@ export function exportToCSV(
   // Empty line before data
   lines.push(",,");
 
-  // Header row (column names from ReceiptExportRecord keys)
-  const headers: (keyof ReceiptExportRecord)[] = [
-    "attempt_id",
-    "attempt_created_at",
-    "network",
-    "asset_code",
-    "amount",
-    "status",
-    "seller_id",
-    "resource_id",
-    "failure_code",
-    "failure_reason",
-    "receipt_id",
-    "receipt_status",
-    "transaction_hash",
-    "correlation_id",
-    "receipt_created_at",
-    "settlement_id",
-    "ledger"
-  ];
+  // Header row (selected column names in canonical order)
+  const headers = columns;
 
   lines.push(headers.map(escapeCSVValue).join(","));
 
@@ -582,7 +819,7 @@ export function exportToCSV(
   sanitized.forEach((record) => {
     const row = headers.map((header) => {
       const value = record[header];
-      return escapeCSVValue(value);
+      return escapeCSVValue(value ?? null);
     });
     lines.push(row.join(","));
   });

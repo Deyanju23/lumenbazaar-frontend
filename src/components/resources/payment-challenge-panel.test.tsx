@@ -207,9 +207,7 @@ describe("PaymentChallengePanel", () => {
     expect(firstFetch).toHaveBeenCalledTimes(2);
   });
 
-  it(
-    "displays the reviewed challenge fields, expiry, and identifier without signed material",
-    async () => {
+  it("displays the reviewed challenge fields, expiry, and identifier without signed material", async () => {
     vi.spyOn(apiClient, "getSupported").mockResolvedValue(demoSupportedPaymentSchemes);
     vi.spyOn(challenge, "requestPaymentChallenge").mockResolvedValue(
       secretLadenValidatedChallenge()
@@ -269,37 +267,10 @@ describe("PaymentChallengePanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy support summary" }));
     expect(writeText).not.toHaveBeenCalled();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Confirm copy support summary" })
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Confirm copy support summary" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
 
     const summary = writeText.mock.calls[0]?.[0] as string;
-    expect(summary).toContain("Network: stellar:testnet");
-  });
-
-  it("deduplicates repeated polling updates and announces payment state transitions correctly", async () => {
-    const { paymentAnnouncementManager } = await import("@/services/payments");
-    paymentAnnouncementManager.reset();
-
-    const firstAnnouncement = paymentAnnouncementManager.announce("Payment lifecycle state: Pending verification");
-    expect(firstAnnouncement).toBe("Payment lifecycle state: Pending verification");
-
-    // Duplicate announcement should be filtered out (return null)
-    const duplicateAnnouncement = paymentAnnouncementManager.announce("Payment lifecycle state: Pending verification");
-    expect(duplicateAnnouncement).toBeNull();
-
-    // Subsequent distinct state transition should be announced
-    const nextAnnouncement = paymentAnnouncementManager.announce("Payment lifecycle state: Confirmed");
-    expect(nextAnnouncement).toBe("Payment lifecycle state: Confirmed");
-
-    // Assertive error announcements should also deduplicate
-    const firstError = paymentAnnouncementManager.announce("CHALLENGE_EXPIRED: The challenge expired.", "assertive");
-    expect(firstError).toBe("CHALLENGE_EXPIRED: The challenge expired.");
-
-    const duplicateError = paymentAnnouncementManager.announce("CHALLENGE_EXPIRED: The challenge expired.", "assertive");
-    expect(duplicateError).toBeNull();
-  });
     expect(summary).toContain("Network: stellar:testnet");
     expect(summary).toContain("Atomic amount: 500000");
     expect(summary).toContain(`Pay-to address: ${requirement.payTo}`);
@@ -308,5 +279,40 @@ describe("PaymentChallengePanel", () => {
     expect(summary).not.toContain("sessionToken");
     expect(summary).not.toContain("sk-abcdef");
     expect(summary).not.toContain("payment-signature");
+  });
+
+  it("deduplicates repeated polling updates and announces payment state transitions correctly", async () => {
+    const { paymentAnnouncementManager } = await import("@/services/payments");
+    paymentAnnouncementManager.reset();
+
+    const firstAnnouncement = paymentAnnouncementManager.announce(
+      "Payment lifecycle state: Pending verification"
+    );
+    expect(firstAnnouncement).toBe("Payment lifecycle state: Pending verification");
+
+    // Duplicate announcement should be filtered out (return null)
+    const duplicateAnnouncement = paymentAnnouncementManager.announce(
+      "Payment lifecycle state: Pending verification"
+    );
+    expect(duplicateAnnouncement).toBeNull();
+
+    // Subsequent distinct state transition should be announced
+    const nextAnnouncement = paymentAnnouncementManager.announce(
+      "Payment lifecycle state: Confirmed"
+    );
+    expect(nextAnnouncement).toBe("Payment lifecycle state: Confirmed");
+
+    // Assertive error announcements should also deduplicate
+    const firstError = paymentAnnouncementManager.announce(
+      "CHALLENGE_EXPIRED: The challenge expired.",
+      "assertive"
+    );
+    expect(firstError).toBe("CHALLENGE_EXPIRED: The challenge expired.");
+
+    const duplicateError = paymentAnnouncementManager.announce(
+      "CHALLENGE_EXPIRED: The challenge expired.",
+      "assertive"
+    );
+    expect(duplicateError).toBeNull();
   });
 });

@@ -16,7 +16,6 @@ import {
 } from "@/fixtures/lumenbazaar";
 import { currentRuntimeMode } from "@/services/runtime-mode";
 
-
 export async function loadOperatorSnapshot(
   client: OperatorClient = apiClient,
   mode: RuntimeEnvironment = currentRuntimeMode()
@@ -147,7 +146,7 @@ export type OperatorSnapshot = {
 
 type OperatorClient = Pick<
   LumenBazaarApiClient,
-  |"getCapabilities"
+  | "getCapabilities"
   | "getHealth"
   | "getLatestConformanceRun"
   | "getNetworks"
@@ -161,7 +160,9 @@ type NetworkProbeClient = Pick<LumenBazaarApiClient, "getHealth" | "getReadiness
 export async function loadOperatorSnapshot(
   client: OperatorClient = apiClient,
   mode: RuntimeEnvironment = currentRuntimeMode()
-): Promise<OperatorSnapshot & { capabilities?: import("@/services/api/schemas").CapabilityDocument | null }> {
+): Promise<
+  OperatorSnapshot & { capabilities?: import("@/services/api/schemas").CapabilityDocument | null }
+> {
   if (isDemoMode(mode)) {
     const checkedAt = new Date().toISOString();
     return {
@@ -239,6 +240,7 @@ export async function loadOperatorSnapshot(
     version: version.status === "fulfilled" ? version.value : null,
     warnings: [...unavailable, "metrics"]
   };
+}
 
 /**
  * Read-only connectivity probe for the global status banner.
